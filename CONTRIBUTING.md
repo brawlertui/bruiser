@@ -17,8 +17,8 @@ GitHub is the engineering source of truth. [`ROADMAP.md`](ROADMAP.md) is the dev
 
 - Use Rust. Prefer simple, idiomatic, maintainable code.
 - Keep Bruiser independently useful.
-- Do not add Ratatui, or any other TUI library, as a dependency.
-- Do not wrap, extend or fork Ratatui. API compatibility with Ratatui is not a goal.
+- Do not add another terminal UI library as a dependency.
+- Do not wrap, extend or fork another terminal UI library. API compatibility with another terminal UI library is not a goal.
 - A low-level library such as Crossterm is fine when the need is real. Keep Bruiser's public types independent of that backend.
 - Say what works today. Do not present planned work as finished.
 - Do not add speculative abstractions or widen the product without approval.
