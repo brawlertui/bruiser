@@ -48,7 +48,9 @@ impl Buffer {
         self.index(x, y).map(|i| &self.cells[i])
     }
 
-    pub fn get_mut(&mut self, x: u16, y: u16) -> Option<&mut Cell> {
+    /// Mutable access is crate-private so a caller cannot replace a lead or
+    /// continuation cell and break the wide-character pairs.
+    pub(crate) fn get_mut(&mut self, x: u16, y: u16) -> Option<&mut Cell> {
         self.index(x, y).map(|i| &mut self.cells[i])
     }
 
@@ -79,7 +81,11 @@ impl Buffer {
 
             let width = display_width(grapheme);
             if width == 0 {
-                self.append_zero_width(col, y, grapheme);
+                // Attach only to a cell this call has already written, and only
+                // while that cell still sits inside the drawing bounds.
+                if col > x && col <= limit {
+                    self.append_zero_width(col, y, grapheme);
+                }
                 continue;
             }
             if col.saturating_add(u16::from(width)) > limit {
@@ -229,6 +235,7 @@ mod tests {
         assert!(buffer.get(1, 0).unwrap().is_continuation());
         assert_eq!(buffer.get(2, 0).unwrap().symbol(), "本");
         assert!(buffer.get(3, 0).unwrap().is_continuation());
+        assert_display_invariants(&buffer);
     }
 
     #[test]
@@ -331,12 +338,73 @@ mod tests {
         buffer.set_string(2, 0, "C", Style::default());
         buffer.set_string(1, 0, "語", Style::default());
         buffer.set_string(4, 0, "字", Style::default());
-        assert_wide_invariants(&buffer);
+        assert_display_invariants(&buffer);
         assert_eq!(buffer.get(0, 0).unwrap().symbol(), "A");
         assert_eq!(buffer.get(1, 0).unwrap().symbol(), "語");
         assert!(buffer.get(2, 0).unwrap().is_continuation());
         assert_eq!(buffer.get(4, 0).unwrap().symbol(), "字");
         assert!(buffer.get(5, 0).unwrap().is_continuation());
+    }
+
+    #[test]
+    fn zero_width_grapheme_does_not_cross_the_start_of_a_draw() {
+        let mut buffer = Buffer::empty(4, 1);
+        buffer.set_string(0, 0, "AB", Style::default());
+        buffer.set_string_until(2, 0, 4, "\u{301}C", Style::default());
+        assert_eq!(buffer.get(1, 0).unwrap().symbol(), "B");
+        assert_eq!(buffer.get(2, 0).unwrap().symbol(), "C");
+        assert_display_invariants(&buffer);
+    }
+
+    #[test]
+    fn zero_width_grapheme_does_not_write_past_the_buffer_edge() {
+        let mut buffer = Buffer::empty(3, 1);
+        buffer.set_string(0, 0, "XY", Style::default());
+        buffer.set_string(3, 0, "\u{301}", Style::default());
+        assert_eq!(buffer.get(2, 0).unwrap().symbol(), " ");
+        assert_display_invariants(&buffer);
+    }
+
+    #[test]
+    fn zero_width_grapheme_in_an_empty_clip_leaves_the_buffer_alone() {
+        let mut buffer = Buffer::empty(4, 1);
+        buffer.set_string(0, 0, "AB", Style::default());
+        buffer.set_string_until(2, 0, 2, "\u{301}", Style::default());
+        assert_eq!(buffer.get(1, 0).unwrap().symbol(), "B");
+        assert_eq!(buffer.get(2, 0).unwrap().symbol(), " ");
+        assert_display_invariants(&buffer);
+    }
+
+    #[test]
+    fn zero_width_grapheme_still_joins_a_character_written_inside_the_bounds() {
+        let mut buffer = Buffer::empty(4, 1);
+        buffer.set_string_until(1, 0, 3, "e\u{200B}", Style::default());
+        assert_eq!(buffer.get(0, 0).unwrap().symbol(), " ");
+        assert_eq!(buffer.get(1, 0).unwrap().symbol(), "e\u{200B}");
+        assert_eq!(buffer.get(1, 0).unwrap().width(), 1);
+        assert_eq!(buffer.get(2, 0).unwrap().symbol(), " ");
+        assert_display_invariants(&buffer);
+    }
+
+    #[test]
+    fn trailing_zero_width_grapheme_joins_the_last_written_cell() {
+        let mut buffer = Buffer::empty(3, 1);
+        buffer.set_string_until(0, 0, 2, "A\u{200B}", Style::default());
+        assert_eq!(buffer.get(0, 0).unwrap().symbol(), "A\u{200B}");
+        assert_eq!(buffer.get(0, 0).unwrap().width(), 1);
+        assert_eq!(buffer.get(1, 0).unwrap().symbol(), " ");
+        assert_display_invariants(&buffer);
+    }
+
+    #[test]
+    fn zero_width_grapheme_after_a_wide_character_keeps_display_width() {
+        let mut buffer = Buffer::empty(4, 1);
+        buffer.set_string(0, 0, "日\u{200B}", Style::default());
+        assert_eq!(buffer.get(0, 0).unwrap().symbol(), "日\u{200B}");
+        assert_eq!(buffer.get(0, 0).unwrap().width(), 2);
+        assert!(buffer.get(1, 0).unwrap().is_continuation());
+        assert_eq!(buffer.get(1, 0).unwrap().width(), 0);
+        assert_display_invariants(&buffer);
     }
 
     fn assert_wide_invariants(buffer: &Buffer) {
@@ -359,6 +427,28 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    fn assert_display_invariants(buffer: &Buffer) {
+        assert_wide_invariants(buffer);
+        for y in 0..buffer.height() {
+            let mut columns = 0u16;
+            let mut x = 0u16;
+            while x < buffer.width() {
+                let cell = buffer.get(x, y).unwrap();
+                if cell.is_continuation() {
+                    x = x.saturating_add(1);
+                    continue;
+                }
+                columns = columns.saturating_add(u16::from(cell.width()));
+                x = x.saturating_add(u16::from(cell.width().max(1)));
+            }
+            assert_eq!(
+                columns,
+                buffer.width(),
+                "row {y} display width drifted from the buffer width"
+            );
         }
     }
 }

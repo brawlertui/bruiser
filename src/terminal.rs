@@ -1,6 +1,8 @@
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, TryLockError};
+use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use crate::backend::{Backend, TestBackend};
@@ -11,6 +13,7 @@ use crate::layout::Rect;
 use crate::widget::Widget;
 
 static STDOUT_SESSION: AtomicBool = AtomicBool::new(false);
+static SESSION_OWNER: Mutex<Option<ThreadId>> = Mutex::new(None);
 
 /// Immediate-mode terminal session.
 pub struct Terminal<B: Backend> {
@@ -50,7 +53,7 @@ impl<B: Backend> Terminal<B> {
     pub fn with_backend(mut backend: B) -> io::Result<Self> {
         let restore_on_panic = backend.restores_on_panic();
         if restore_on_panic {
-            if STDOUT_SESSION.swap(true, Ordering::SeqCst) {
+            if !acquire_stdout_session() {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     "a Bruiser terminal session is already active",
@@ -61,7 +64,7 @@ impl<B: Backend> Terminal<B> {
 
         if let Err(error) = backend.enter() {
             if restore_on_panic {
-                STDOUT_SESSION.store(false, Ordering::SeqCst);
+                release_stdout_session();
             }
             return Err(error);
         }
@@ -71,7 +74,7 @@ impl<B: Backend> Terminal<B> {
             Err(error) => {
                 let _ = backend.leave();
                 if restore_on_panic {
-                    STDOUT_SESSION.store(false, Ordering::SeqCst);
+                    release_stdout_session();
                 }
                 return Err(error);
             }
@@ -130,7 +133,7 @@ impl<B: Backend> Terminal<B> {
             let _ = self.backend.leave();
             self.entered = false;
             if self.restore_on_panic {
-                STDOUT_SESSION.store(false, Ordering::SeqCst);
+                release_stdout_session();
             }
         }
     }
@@ -148,6 +151,37 @@ impl<B: Backend> Drop for Terminal<B> {
     }
 }
 
+fn acquire_stdout_session() -> bool {
+    if STDOUT_SESSION
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return false;
+    }
+    *session_owner() = Some(thread::current().id());
+    true
+}
+
+fn release_stdout_session() {
+    *session_owner() = None;
+    STDOUT_SESSION.store(false, Ordering::SeqCst);
+}
+
+fn session_owner() -> std::sync::MutexGuard<'static, Option<ThreadId>> {
+    SESSION_OWNER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn session_owned_by_current_thread() -> bool {
+    let owner = match SESSION_OWNER.try_lock() {
+        Ok(guard) => *guard,
+        Err(TryLockError::Poisoned(poisoned)) => *poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
+    };
+    owner == Some(thread::current().id())
+}
+
 fn install_panic_hook() {
     static HOOK_SET: AtomicBool = AtomicBool::new(false);
     if HOOK_SET.swap(true, Ordering::SeqCst) {
@@ -155,12 +189,19 @@ fn install_panic_hook() {
     }
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
-        if STDOUT_SESSION.load(Ordering::SeqCst) {
+        // Restore only when the thread that owns the session panics. An
+        // unrelated thread must not leave the terminal or free the session,
+        // or a second stdout session could start while the first is still live.
+        if STDOUT_SESSION.load(Ordering::SeqCst) && session_owned_by_current_thread() {
             let _ = CrosstermBackend::stdout().leave();
-            STDOUT_SESSION.store(false, Ordering::SeqCst);
         }
         previous(info);
     }));
+}
+
+#[cfg(test)]
+fn stdout_session_is_held() -> bool {
+    STDOUT_SESSION.load(Ordering::SeqCst)
 }
 
 /// Run `body`, restoring the terminal even if it panics.
@@ -251,6 +292,96 @@ mod tests {
         drop(first);
         assert!(second.backend().entered());
         drop(second);
+    }
+
+    #[test]
+    fn unrelated_thread_panic_keeps_stdout_session_ownership() {
+        let _guard = session_test_guard();
+        let first = Terminal::with_backend(SessionBackend::new()).unwrap();
+        assert!(stdout_session_is_held());
+
+        let panicked =
+            std::thread::spawn(|| std::panic::catch_unwind(|| panic!("unrelated thread")).is_err())
+                .join()
+                .unwrap();
+        assert!(panicked);
+        assert!(stdout_session_is_held());
+
+        match Terminal::with_backend(SessionBackend::new()) {
+            Ok(_) => panic!("an unrelated panic must not allow a second stdout session"),
+            Err(error) => assert_eq!(error.kind(), io::ErrorKind::AlreadyExists),
+        }
+        assert!(first.backend().entered());
+        drop(first);
+        assert!(!stdout_session_is_held());
+    }
+
+    #[test]
+    fn dropping_the_owner_releases_the_stdout_session() {
+        let _guard = session_test_guard();
+        let first = Terminal::with_backend(SessionBackend::new()).unwrap();
+        assert!(stdout_session_is_held());
+        drop(first);
+        assert!(!stdout_session_is_held());
+        let second = Terminal::with_backend(SessionBackend::new()).unwrap();
+        assert!(second.backend().entered());
+        drop(second);
+        assert!(!stdout_session_is_held());
+    }
+
+    fn session_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    struct SessionBackend {
+        entered: bool,
+    }
+
+    impl SessionBackend {
+        fn new() -> Self {
+            Self { entered: false }
+        }
+
+        fn entered(&self) -> bool {
+            self.entered
+        }
+    }
+
+    impl Backend for SessionBackend {
+        fn size(&mut self) -> io::Result<(u16, u16)> {
+            Ok((4, 2))
+        }
+
+        fn draw(&mut self, _buffer: &Buffer) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn enter(&mut self) -> io::Result<()> {
+            self.entered = true;
+            Ok(())
+        }
+
+        fn leave(&mut self) -> io::Result<()> {
+            self.entered = false;
+            Ok(())
+        }
+
+        fn poll_event(&mut self, _timeout: Duration) -> io::Result<bool> {
+            Ok(false)
+        }
+
+        fn read_event(&mut self) -> io::Result<Event> {
+            Err(io::Error::new(io::ErrorKind::InvalidInput, "no event"))
+        }
+
+        fn restores_on_panic(&self) -> bool {
+            true
+        }
     }
 
     #[test]
