@@ -6,7 +6,7 @@ Bruiser draws a grid of cells, handles terminal setup and restore, and leaves in
 
 **Status: Phase 1.** The first drawing core works. The API can still change. What comes next is in the [roadmap](ROADMAP.md).
 
-Ratatui is an architectural inspiration. Bruiser is not a wrapper around Ratatui, a fork of Ratatui, or an extension of Ratatui.
+Jupiter Mission follows the architectural philosophy of Ratatui while remaining entirely independent of it. Bruiser implements its own TUI foundations from first principles. Ratatui is a reference point, not a dependency, and API compatibility is not a requirement. Established low-level dependencies such as Crossterm are permitted where justified.
 
 ## What works now
 

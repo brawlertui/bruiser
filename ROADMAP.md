@@ -5,7 +5,7 @@ The one plan for Bruiser. A box is ticked when the thing works, or the decision 
 ## Decided
 
 - [x] Written in Rust
-- [x] Independent TUI core. Ratatui is an inspiration, never a dependency
+- [x] Independent TUI core, written from first principles. Ratatui is a reference point, never a dependency. API compatibility is not a requirement
 - [x] Immediate-mode drawing into a cell buffer
 - [x] Crossterm is the first backend. Other backends can follow when there is a real need
 - [x] Useful on its own. No Tenrin, Starfield, Rumble or Ruckus requirement
@@ -52,6 +52,6 @@ Not verified yet: every terminal emulator, mouse input, or a live resize.
 
 ## Not planned
 
-- Depending on Ratatui
+- Depending on Ratatui, or matching Ratatui's API for compatibility
 - Collecting operating-system data
 - Requiring any other Jupiter Mission product
