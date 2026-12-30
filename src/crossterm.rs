@@ -18,19 +18,28 @@ use crate::style::Color;
 /// Crossterm backend that draws to standard output.
 pub struct CrosstermBackend<W: Write> {
     writer: W,
+    restore_on_panic: bool,
 }
 
 impl CrosstermBackend<io::Stdout> {
+    /// Open the process terminal. A panic restores this session.
     pub fn stdout() -> Self {
         Self {
             writer: io::stdout(),
+            restore_on_panic: true,
         }
     }
 }
 
 impl<W: Write> CrosstermBackend<W> {
+    /// Draw to `writer`. This does not take over panic restoration.
+    ///
+    /// Use [`CrosstermBackend::stdout`] for the process terminal.
     pub fn new(writer: W) -> Self {
-        Self { writer }
+        Self {
+            writer,
+            restore_on_panic: false,
+        }
     }
 }
 
@@ -74,6 +83,7 @@ impl<W: Write> Backend for CrosstermBackend<W> {
     fn enter(&mut self) -> io::Result<()> {
         terminal::enable_raw_mode()?;
         if let Err(error) = execute!(self.writer, EnterAlternateScreen, Hide) {
+            let _ = execute!(self.writer, Show, LeaveAlternateScreen, ResetColor);
             let _ = terminal::disable_raw_mode();
             return Err(error);
         }
@@ -84,6 +94,10 @@ impl<W: Write> Backend for CrosstermBackend<W> {
         let restore = execute!(self.writer, Show, LeaveAlternateScreen, ResetColor);
         let raw = terminal::disable_raw_mode();
         restore.and(raw)
+    }
+
+    fn restores_on_panic(&self) -> bool {
+        self.restore_on_panic
     }
 
     fn poll_event(&mut self, timeout: Duration) -> io::Result<bool> {
@@ -191,6 +205,12 @@ mod tests {
         assert_eq!(map_color(Color::BrightRed), CrosstermColor::Red);
         assert_eq!(map_color(Color::White), CrosstermColor::Grey);
         assert_eq!(map_color(Color::BrightWhite), CrosstermColor::White);
+    }
+
+    #[test]
+    fn only_stdout_restores_on_panic() {
+        assert!(CrosstermBackend::stdout().restores_on_panic());
+        assert!(!CrosstermBackend::new(Vec::new()).restores_on_panic());
     }
 
     #[test]

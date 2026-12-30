@@ -10,10 +10,24 @@ pub trait Backend {
     fn size(&mut self) -> io::Result<(u16, u16)>;
     fn draw(&mut self, buffer: &Buffer) -> io::Result<()>;
     fn flush(&mut self) -> io::Result<()>;
+    /// Prepare the backend for drawing.
+    ///
+    /// If this fails, the backend must restore any partial setup itself.
+    /// [`Terminal`](crate::Terminal) will not call [`Backend::leave`] after a
+    /// failed `enter`.
     fn enter(&mut self) -> io::Result<()>;
     fn leave(&mut self) -> io::Result<()>;
     fn poll_event(&mut self, timeout: Duration) -> io::Result<bool>;
     fn read_event(&mut self) -> io::Result<Event>;
+
+    /// True when a panic should restore the process terminal.
+    ///
+    /// The default is false. Custom backends restore themselves in
+    /// [`Backend::leave`]. Only the standard-output Crossterm backend returns
+    /// true.
+    fn restores_on_panic(&self) -> bool {
+        false
+    }
 }
 
 /// In-memory backend for tests. It never touches a real terminal.

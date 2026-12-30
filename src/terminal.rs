@@ -10,13 +10,14 @@ use crate::event::Event;
 use crate::layout::Rect;
 use crate::widget::Widget;
 
-static TERMINAL_ACTIVE: AtomicBool = AtomicBool::new(false);
+static STDOUT_SESSION: AtomicBool = AtomicBool::new(false);
 
 /// Immediate-mode terminal session.
 pub struct Terminal<B: Backend> {
     backend: B,
     buffer: Buffer,
     entered: bool,
+    restore_on_panic: bool,
 }
 
 /// Drawing surface for one frame.
@@ -47,14 +48,31 @@ impl Terminal<CrosstermBackend<io::Stdout>> {
 
 impl<B: Backend> Terminal<B> {
     pub fn with_backend(mut backend: B) -> io::Result<Self> {
-        install_panic_hook();
-        backend.enter()?;
-        TERMINAL_ACTIVE.store(true, Ordering::SeqCst);
+        let restore_on_panic = backend.restores_on_panic();
+        if restore_on_panic {
+            if STDOUT_SESSION.swap(true, Ordering::SeqCst) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "a Bruiser terminal session is already active",
+                ));
+            }
+            install_panic_hook();
+        }
+
+        if let Err(error) = backend.enter() {
+            if restore_on_panic {
+                STDOUT_SESSION.store(false, Ordering::SeqCst);
+            }
+            return Err(error);
+        }
+
         let (width, height) = match backend.size() {
             Ok(size) => size,
             Err(error) => {
                 let _ = backend.leave();
-                TERMINAL_ACTIVE.store(false, Ordering::SeqCst);
+                if restore_on_panic {
+                    STDOUT_SESSION.store(false, Ordering::SeqCst);
+                }
                 return Err(error);
             }
         };
@@ -62,6 +80,7 @@ impl<B: Backend> Terminal<B> {
             backend,
             buffer: Buffer::empty(width, height),
             entered: true,
+            restore_on_panic,
         })
     }
 
@@ -110,7 +129,9 @@ impl<B: Backend> Terminal<B> {
         if self.entered {
             let _ = self.backend.leave();
             self.entered = false;
-            TERMINAL_ACTIVE.store(false, Ordering::SeqCst);
+            if self.restore_on_panic {
+                STDOUT_SESSION.store(false, Ordering::SeqCst);
+            }
         }
     }
 }
@@ -134,9 +155,9 @@ fn install_panic_hook() {
     }
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
-        if TERMINAL_ACTIVE.load(Ordering::SeqCst) {
+        if STDOUT_SESSION.load(Ordering::SeqCst) {
             let _ = CrosstermBackend::stdout().leave();
-            TERMINAL_ACTIVE.store(false, Ordering::SeqCst);
+            STDOUT_SESSION.store(false, Ordering::SeqCst);
         }
         previous(info);
     }));
@@ -159,6 +180,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::Backend;
+    use crate::buffer::Buffer;
     use crate::event::{Event, KeyCode, KeyEvent};
     use crate::style::{Color, Style};
     use crate::widget::Text;
@@ -217,5 +240,114 @@ mod tests {
         assert_eq!(cell.symbol(), "B");
         assert_eq!(cell.style().fg, Color::BrightCyan);
         assert!(cell.style().bold);
+    }
+
+    #[test]
+    fn custom_backends_can_run_together() {
+        let first = Terminal::test(2, 2).unwrap();
+        let second = Terminal::test(3, 1).unwrap();
+        assert!(first.backend().entered());
+        assert!(second.backend().entered());
+        drop(first);
+        assert!(second.backend().entered());
+        drop(second);
+    }
+
+    #[test]
+    fn failed_enter_does_not_leave_the_backend() {
+        let backend = FaultBackend::fail_enter();
+        let left = backend.left.clone();
+        match Terminal::with_backend(backend) {
+            Ok(_) => panic!("enter failure should not open a terminal"),
+            Err(error) => assert_eq!(error.kind(), io::ErrorKind::InvalidInput),
+        }
+        assert!(!left.get());
+    }
+
+    #[test]
+    fn failed_size_leaves_the_backend() {
+        let backend = FaultBackend::fail_size();
+        let entered_once = backend.entered_once.clone();
+        let entered = backend.entered.clone();
+        let left = backend.left.clone();
+        match Terminal::with_backend(backend) {
+            Ok(_) => panic!("size failure should not open a terminal"),
+            Err(error) => assert_eq!(error.kind(), io::ErrorKind::InvalidInput),
+        }
+        assert!(entered_once.get());
+        assert!(left.get());
+        assert!(!entered.get());
+    }
+
+    struct FaultBackend {
+        fail_enter: bool,
+        fail_size: bool,
+        entered: std::rc::Rc<std::cell::Cell<bool>>,
+        entered_once: std::rc::Rc<std::cell::Cell<bool>>,
+        left: std::rc::Rc<std::cell::Cell<bool>>,
+    }
+
+    impl FaultBackend {
+        fn fail_enter() -> Self {
+            Self {
+                fail_enter: true,
+                fail_size: false,
+                entered: std::rc::Rc::new(std::cell::Cell::new(false)),
+                entered_once: std::rc::Rc::new(std::cell::Cell::new(false)),
+                left: std::rc::Rc::new(std::cell::Cell::new(false)),
+            }
+        }
+
+        fn fail_size() -> Self {
+            Self {
+                fail_enter: false,
+                fail_size: true,
+                entered: std::rc::Rc::new(std::cell::Cell::new(false)),
+                entered_once: std::rc::Rc::new(std::cell::Cell::new(false)),
+                left: std::rc::Rc::new(std::cell::Cell::new(false)),
+            }
+        }
+    }
+
+    impl Backend for FaultBackend {
+        fn size(&mut self) -> io::Result<(u16, u16)> {
+            if self.fail_size {
+                Err(io::Error::new(io::ErrorKind::InvalidInput, "size failed"))
+            } else {
+                Ok((2, 2))
+            }
+        }
+
+        fn draw(&mut self, _buffer: &Buffer) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn enter(&mut self) -> io::Result<()> {
+            if self.fail_enter {
+                Err(io::Error::new(io::ErrorKind::InvalidInput, "enter failed"))
+            } else {
+                self.entered.set(true);
+                self.entered_once.set(true);
+                Ok(())
+            }
+        }
+
+        fn leave(&mut self) -> io::Result<()> {
+            self.left.set(true);
+            self.entered.set(false);
+            Ok(())
+        }
+
+        fn poll_event(&mut self, _timeout: Duration) -> io::Result<bool> {
+            Ok(false)
+        }
+
+        fn read_event(&mut self) -> io::Result<Event> {
+            Err(io::Error::new(io::ErrorKind::InvalidInput, "no event"))
+        }
     }
 }

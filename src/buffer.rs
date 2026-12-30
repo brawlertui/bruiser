@@ -128,10 +128,10 @@ impl Buffer {
         if let Some(cell) = self.get_mut(x, y) {
             cell.set_symbol(grapheme, width, style);
         }
-        if width == 2
-            && let Some(cell) = self.get_mut(x + 1, y)
-        {
-            *cell = Cell::continuation(style);
+        if width == 2 {
+            if let Some(cell) = self.get_mut(x + 1, y) {
+                *cell = Cell::continuation(style);
+            }
         }
         true
     }
@@ -141,20 +141,19 @@ impl Buffer {
         let Some(mut x) = target else {
             return;
         };
-        if let Some(cell) = self.get(x, y)
-            && cell.is_continuation()
-            && x > 0
-        {
-            x -= 1;
+        if let Some(cell) = self.get(x, y) {
+            if cell.is_continuation() && x > 0 {
+                x -= 1;
+            }
         }
-        if let Some(cell) = self.get_mut(x, y)
-            && !cell.is_continuation()
-        {
-            let mut symbol = cell.symbol().to_string();
-            symbol.push_str(grapheme);
-            let width = cell.width();
-            let style = cell.style();
-            cell.set_symbol(symbol, width, style);
+        if let Some(cell) = self.get_mut(x, y) {
+            if !cell.is_continuation() {
+                let mut symbol = cell.symbol().to_string();
+                symbol.push_str(grapheme);
+                let width = cell.width();
+                let style = cell.style();
+                cell.set_symbol(symbol, width, style);
+            }
         }
     }
 
@@ -163,10 +162,10 @@ impl Buffer {
             return;
         };
         if cell.is_continuation() {
-            if x > 0
-                && let Some(lead) = self.get_mut(x - 1, y)
-            {
-                lead.reset();
+            if x > 0 {
+                if let Some(lead) = self.get_mut(x - 1, y) {
+                    lead.reset();
+                }
             }
             if let Some(cont) = self.get_mut(x, y) {
                 cont.reset();
@@ -274,5 +273,92 @@ mod tests {
         buffer.reset();
         assert_eq!(buffer.get(0, 0).unwrap().symbol(), " ");
         assert!(!buffer.get(0, 0).unwrap().style().bold);
+    }
+
+    #[test]
+    fn overwriting_a_wide_lead_with_a_wide_character_keeps_invariants() {
+        let mut buffer = Buffer::empty(6, 1);
+        buffer.set_string(0, 0, "日本", Style::default());
+        buffer.set_string(0, 0, "漢", Style::default());
+        assert_eq!(buffer.get(0, 0).unwrap().symbol(), "漢");
+        assert!(buffer.get(1, 0).unwrap().is_continuation());
+        assert_eq!(buffer.get(2, 0).unwrap().symbol(), "本");
+        assert_wide_invariants(&buffer);
+    }
+
+    #[test]
+    fn overwriting_a_continuation_with_a_wide_character_clears_the_old_lead() {
+        let mut buffer = Buffer::empty(6, 1);
+        buffer.set_string(0, 0, "日本", Style::default());
+        buffer.set_string(1, 0, "漢", Style::default());
+        assert_eq!(buffer.get(0, 0).unwrap().symbol(), " ");
+        assert_eq!(buffer.get(1, 0).unwrap().symbol(), "漢");
+        assert!(buffer.get(2, 0).unwrap().is_continuation());
+        assert_eq!(buffer.get(3, 0).unwrap().symbol(), " ");
+        assert_wide_invariants(&buffer);
+    }
+
+    #[test]
+    fn wide_character_is_not_split_at_a_clip_edge() {
+        let mut buffer = Buffer::empty(6, 1);
+        buffer.set_string_until(0, 0, 3, "A日", Style::default());
+        assert_eq!(buffer.get(0, 0).unwrap().symbol(), "A");
+        assert_eq!(buffer.get(1, 0).unwrap().symbol(), "日");
+        assert!(buffer.get(2, 0).unwrap().is_continuation());
+        assert_eq!(buffer.get(3, 0).unwrap().symbol(), " ");
+
+        buffer.reset();
+        buffer.set_string_until(0, 0, 2, "A日", Style::default());
+        assert_eq!(buffer.get(0, 0).unwrap().symbol(), "A");
+        assert_eq!(buffer.get(1, 0).unwrap().symbol(), " ");
+        assert_wide_invariants(&buffer);
+    }
+
+    #[test]
+    fn combining_mark_after_a_wide_character_stays_with_the_lead() {
+        let mut buffer = Buffer::empty(4, 1);
+        buffer.set_string(0, 0, "日\u{301}", Style::default());
+        assert_eq!(buffer.get(0, 0).unwrap().symbol(), "日\u{301}");
+        assert_eq!(buffer.get(0, 0).unwrap().width(), 2);
+        assert!(buffer.get(1, 0).unwrap().is_continuation());
+        assert_wide_invariants(&buffer);
+    }
+
+    #[test]
+    fn mixed_overwrites_keep_wide_invariants() {
+        let mut buffer = Buffer::empty(8, 1);
+        buffer.set_string(0, 0, "A日本B", Style::default());
+        buffer.set_string(2, 0, "C", Style::default());
+        buffer.set_string(1, 0, "語", Style::default());
+        buffer.set_string(4, 0, "字", Style::default());
+        assert_wide_invariants(&buffer);
+        assert_eq!(buffer.get(0, 0).unwrap().symbol(), "A");
+        assert_eq!(buffer.get(1, 0).unwrap().symbol(), "語");
+        assert!(buffer.get(2, 0).unwrap().is_continuation());
+        assert_eq!(buffer.get(4, 0).unwrap().symbol(), "字");
+        assert!(buffer.get(5, 0).unwrap().is_continuation());
+    }
+
+    fn assert_wide_invariants(buffer: &Buffer) {
+        for y in 0..buffer.height() {
+            for x in 0..buffer.width() {
+                let cell = buffer.get(x, y).unwrap();
+                if cell.width() == 2 {
+                    assert!(x + 1 < buffer.width(), "wide lead at the last column");
+                    assert!(
+                        buffer.get(x + 1, y).unwrap().is_continuation(),
+                        "wide lead without a continuation"
+                    );
+                }
+                if cell.is_continuation() {
+                    assert!(x > 0, "continuation in column 0");
+                    assert_eq!(
+                        buffer.get(x - 1, y).unwrap().width(),
+                        2,
+                        "continuation without a wide lead"
+                    );
+                }
+            }
+        }
     }
 }

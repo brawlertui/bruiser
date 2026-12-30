@@ -23,7 +23,7 @@ Differential redraw, mouse input, and higher-level widgets are later work. Widge
 
 ## Try it
 
-It needs Rust.
+It needs Rust 1.85 or later.
 
 ```
 cargo run --example hello
