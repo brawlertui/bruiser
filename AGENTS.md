@@ -8,10 +8,10 @@ GitHub is the engineering source of truth for this repository.
 Bruiser is the independent immediate-mode terminal UI library for Jupiter Mission, written in Rust.
 
 - It owns the cell and buffer model, drawing, geometry, style, backend, terminal lifecycle, Unicode width, input and a small widget interface.
-- Jupiter Mission follows the architectural philosophy of Ratatui while remaining entirely independent of it.
-- Bruiser implements its own TUI foundations from first principles. Do not wrap, extend or fork Ratatui, and do not re-export Ratatui types.
-- Ratatui is a reference point, not a dependency. API compatibility is not a requirement.
-- Keep Bruiser's own technical identity. Do not copy Ratatui's API merely to look familiar.
+- Bruiser implements its own TUI foundations from first principles. Do not wrap, extend or fork another terminal UI framework, and do not re-export foreign TUI types.
+- Bruiser owns its API. Compatibility with another terminal UI library is not a requirement.
+- Keep Bruiser's own technical identity. Do not copy another library's API merely to look familiar.
+- Bruiser is part of Brawler, the modular Rust toolkit comprising Bruiser, Brawl, Rumble and Blutto.
 - Crossterm is the current low-level backend. Established low-level dependencies are permitted where justified, and must stay behind Bruiser's own types.
 - Higher-level widgets, components and themes belong in Brawl, which will depend on Bruiser later.
 - Bruiser is useful on its own. It must not require Tenrin Linux, Starfield DE, Rumble, Ruckus, Blutto or Brawl.
