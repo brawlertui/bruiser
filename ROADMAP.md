@@ -8,7 +8,7 @@ The one plan for Bruiser. A box is ticked when the thing works, or the decision 
 - [x] Independent TUI core, written from first principles. Bruiser owns its API. Compatibility with another terminal UI library is not a requirement
 - [x] Immediate-mode drawing into a cell buffer
 - [x] Crossterm is the first backend. Other backends can follow when there is a real need
-- [x] Useful on its own. No Tenrin, Starfield, Rumble or Ruckus requirement
+- [x] Useful on its own. No Starfield, Rumble or Ruckus requirement
 - [x] Higher-level widgets, components and themes belong in Brawl
 
 ## Verified behaviour
