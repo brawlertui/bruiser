@@ -23,7 +23,7 @@ Differential redraw, mouse input, and higher-level widgets are later work. Widge
 
 ## Try it
 
-It needs Rust 1.85 or later.
+The declared minimum is Rust 1.85, but it has only been tested with Rust 1.100.1.
 
 ```
 cargo run --example hello
@@ -41,7 +41,7 @@ Press `q` or Esc to leave. The example decides that, not the library.
 | **Rumble** | Native Wayland toolkit |
 | **Ruckus** | Terminal emulator |
 
-Each library is meant to be useful on its own. Tenrin Linux and Starfield DE are adopters, not requirements.
+Each library is meant to be useful on its own. No desktop or distribution is required, and no other project uses Bruiser yet.
 
 ## Licence
 
