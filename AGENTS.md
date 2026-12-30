@@ -1,0 +1,45 @@
+# AGENTS.md
+
+GitHub is the engineering source of truth for this repository.
+[`ROADMAP.md`](ROADMAP.md) is the authoritative development plan.
+
+## This product
+
+Bruiser is the independent immediate-mode terminal UI library for Jupiter Mission, written in Rust.
+
+- It owns the cell and buffer model, drawing, geometry, style, backend, terminal lifecycle, Unicode width, input and a small widget interface.
+- Jupiter Mission follows the architectural philosophy of Ratatui while remaining entirely independent of it.
+- Bruiser implements its own TUI foundations from first principles. Do not wrap, extend or fork Ratatui, and do not re-export Ratatui types.
+- Ratatui is a reference point, not a dependency. API compatibility is not a requirement.
+- Keep Bruiser's own technical identity. Do not copy Ratatui's API merely to look familiar.
+- Crossterm is the current low-level backend. Established low-level dependencies are permitted where justified, and must stay behind Bruiser's own types.
+- Higher-level widgets, components and themes belong in Brawl, which will depend on Bruiser later.
+- Bruiser is useful on its own. It must not require Tenrin Linux, Starfield DE, Rumble, Ruckus, Blutto or Brawl.
+- Implemented now: Phase 1 core, Hello World example, and automated tests.
+- Still open: differential redraw, mouse input, cursor placement, and live resize checks.
+- Do not describe Bruiser as a finished framework, or as published on crates.io.
+
+## Rules
+
+- Rust is the default implementation language.
+- Keep the product independently useful.
+- Prefer simple, idiomatic, maintainable Rust.
+- Keep dependencies few and justified.
+- Avoid speculative abstractions and premature framework expansion.
+- Preserve approved product names, terminology, identity and scope.
+- Protect experimental branches, uncommitted work and existing test evidence.
+- Use persistent worktrees for substantial implementation.
+- Run engineering checks locally. Do not add or trigger GitHub Actions unless Finn asks.
+- Distinguish implemented, verified, unverified and planned functionality.
+- Never present a planned feature as working.
+- Do not publish private handovers or retired strategic ideas as current direction.
+- Obtain Finn's explicit approval before merging, publishing crates, changing visibility, or expanding scope.
+
+## Local checks
+
+```
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build --examples
+```
