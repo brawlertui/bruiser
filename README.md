@@ -25,7 +25,7 @@ Higher-level widgets are later work. Widgets, themes and controls will live in [
 
 ## Try it
 
-The declared minimum is Rust 1.85, but it has only been tested with Rust 1.100.1, in the foot terminal on Arch Linux.
+The declared minimum is Rust 1.85, but it has only been tested with Rust 1.100.1, in the foot and Ruckus terminals on Arch Linux.
 
 ```
 cargo run --example hello
@@ -37,7 +37,7 @@ Press `q` or Esc to leave. The example decides that, not the library.
 cargo run --example sketch
 ```
 
-A small canvas: drag to paint, right-drag to erase, type to write, and resize the window. F2 turns the mouse off and on. Esc leaves.
+A small canvas: drag to paint, right-drag to erase, type to write, and resize the window. F2 turns the mouse off and on. The mouse needs a terminal that reports it; Ruckus does not yet. Esc leaves.
 
 ## Brawler
 
