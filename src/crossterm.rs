@@ -1,24 +1,29 @@
 use std::io::{self, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crossterm::cursor::{Hide, Show};
-use crossterm::event::{self, Event as CrosstermEvent, KeyCode as CrosstermKey, KeyEventKind};
+use crossterm::cursor::{Hide, MoveTo, Show};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event as CrosstermEvent,
+    KeyCode as CrosstermKey, KeyEventKind, MouseEventKind as CrosstermMouse,
+};
 use crossterm::style::{
-    Attribute, Color as CrosstermColor, ResetColor, SetAttribute, SetBackgroundColor,
-    SetForegroundColor,
+    Attribute, Color as CrosstermColor, Print, SetAttribute, SetBackgroundColor, SetForegroundColor,
 };
 use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{execute, queue};
 
-use crate::backend::Backend;
-use crate::buffer::Buffer;
-use crate::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use crate::style::Color;
+use crate::backend::{Backend, Run};
+use crate::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use crate::style::{Color, Style};
 
 /// Crossterm backend that draws to standard output.
 pub struct CrosstermBackend<W: Write> {
     writer: W,
     restore_on_panic: bool,
+    /// Found by `poll_event`, waiting for `read_event`.
+    pending: Option<Event>,
 }
 
 impl CrosstermBackend<io::Stdout> {
@@ -27,6 +32,7 @@ impl CrosstermBackend<io::Stdout> {
         Self {
             writer: io::stdout(),
             restore_on_panic: true,
+            pending: None,
         }
     }
 }
@@ -39,6 +45,7 @@ impl<W: Write> CrosstermBackend<W> {
         Self {
             writer,
             restore_on_panic: false,
+            pending: None,
         }
     }
 }
@@ -48,32 +55,61 @@ impl<W: Write> Backend for CrosstermBackend<W> {
         terminal::size()
     }
 
-    fn draw(&mut self, buffer: &Buffer) -> io::Result<()> {
-        queue!(self.writer, Clear(ClearType::All))?;
-        for y in 0..buffer.height() {
-            for x in 0..buffer.width() {
-                let Some(cell) = buffer.get(x, y) else {
-                    continue;
-                };
+    fn clear(&mut self) -> io::Result<()> {
+        // Reset first: some terminals clear to the current background colour.
+        queue!(
+            self.writer,
+            SetAttribute(Attribute::Reset),
+            Clear(ClearType::All)
+        )
+    }
+
+    fn draw(&mut self, runs: &[Run<'_>]) -> io::Result<()> {
+        let mut style = Style::default();
+        for run in runs {
+            let mut placed = false;
+            for (x, cell) in (run.x..).zip(run.cells) {
                 if cell.is_continuation() {
                     continue;
                 }
-                // The screen was just cleared, so untouched blank cells can stay as they are.
-                if cell.symbol() == " " && cell.style() == crate::style::Style::default() {
-                    continue;
+                if !placed {
+                    queue!(self.writer, MoveTo(x, run.y))?;
                 }
-                queue!(self.writer, crossterm::cursor::MoveTo(x, y))?;
-                write_style(&mut self.writer, cell.style())?;
-                let symbol = if cell.symbol().is_empty() {
-                    " "
-                } else {
-                    cell.symbol()
-                };
-                queue!(self.writer, crossterm::style::Print(symbol))?;
+                if cell.style() != style {
+                    style = cell.style();
+                    write_style(&mut self.writer, style)?;
+                }
+                let symbol = cell.symbol();
+                if cell.width() == 2 && symbol.chars().nth(1).is_some() {
+                    // Some terminals draw a joined emoji one column wide.
+                    // Blank both columns so nothing old shows in the second.
+                    queue!(self.writer, Print("  "), MoveTo(x, run.y))?;
+                }
+                queue!(self.writer, Print(symbol))?;
+                // Terminals agree on how far ASCII moves the cursor, but not on
+                // every other character, so say where the next cell goes.
+                placed = symbol.is_ascii();
             }
         }
-        queue!(self.writer, ResetColor, SetAttribute(Attribute::Reset))?;
+        if style != Style::default() {
+            queue!(self.writer, SetAttribute(Attribute::Reset))?;
+        }
         Ok(())
+    }
+
+    fn set_cursor(&mut self, position: Option<(u16, u16)>) -> io::Result<()> {
+        match position {
+            Some((x, y)) => queue!(self.writer, MoveTo(x, y), Show),
+            None => queue!(self.writer, Hide),
+        }
+    }
+
+    fn set_mouse_capture(&mut self, enabled: bool) -> io::Result<()> {
+        if enabled {
+            execute!(self.writer, EnableMouseCapture)
+        } else {
+            execute!(self.writer, DisableMouseCapture)
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -83,17 +119,24 @@ impl<W: Write> Backend for CrosstermBackend<W> {
     fn enter(&mut self) -> io::Result<()> {
         terminal::enable_raw_mode()?;
         if let Err(error) = execute!(self.writer, EnterAlternateScreen, Hide) {
-            let _ = execute!(self.writer, Show, LeaveAlternateScreen, ResetColor);
-            let _ = terminal::disable_raw_mode();
+            let _ = self.leave();
             return Err(error);
         }
         Ok(())
     }
 
     fn leave(&mut self) -> io::Result<()> {
-        let restore = execute!(self.writer, Show, LeaveAlternateScreen, ResetColor);
+        // Try every step, even when an earlier one fails. Mouse capture is
+        // always switched off, because the panic hook cannot know if it was on.
+        let mouse = execute!(self.writer, DisableMouseCapture);
+        let screen = execute!(
+            self.writer,
+            SetAttribute(Attribute::Reset),
+            Show,
+            LeaveAlternateScreen
+        );
         let raw = terminal::disable_raw_mode();
-        restore.and(raw)
+        mouse.and(screen).and(raw)
     }
 
     fn restores_on_panic(&self) -> bool {
@@ -101,40 +144,99 @@ impl<W: Write> Backend for CrosstermBackend<W> {
     }
 
     fn poll_event(&mut self, timeout: Duration) -> io::Result<bool> {
-        event::poll(timeout)
+        if self.pending.is_none() {
+            self.pending = wait_for_event(timeout, event::poll, event::read)?;
+        }
+        Ok(self.pending.is_some())
     }
 
     fn read_event(&mut self) -> io::Result<Event> {
+        if let Some(event) = self.pending.take() {
+            return Ok(event);
+        }
         loop {
-            match event::read()? {
-                CrosstermEvent::Key(key) if key.kind != KeyEventKind::Release => {
-                    if let Some(code) = map_key(key.code) {
-                        return Ok(Event::Key(KeyEvent {
-                            code,
-                            modifiers: KeyModifiers {
-                                shift: key.modifiers.contains(event::KeyModifiers::SHIFT),
-                                ctrl: key.modifiers.contains(event::KeyModifiers::CONTROL),
-                                alt: key.modifiers.contains(event::KeyModifiers::ALT),
-                            },
-                        }));
-                    }
-                }
-                CrosstermEvent::Resize(width, height) => {
-                    return Ok(Event::Resize { width, height });
-                }
-                _ => {}
+            if let Some(event) = map_event(event::read()?) {
+                return Ok(event);
             }
         }
     }
 }
 
-fn write_style<W: Write>(writer: &mut W, style: crate::style::Style) -> io::Result<()> {
-    queue!(
-        writer,
-        SetAttribute(Attribute::Reset),
-        SetForegroundColor(map_color(style.fg)),
-        SetBackgroundColor(map_color(style.bg))
-    )?;
+/// Wait for an event Bruiser reports, skipping the others.
+///
+/// Skipped events do not extend the wait: it ends `timeout` after it began.
+/// Events already queued by then are still looked at, so a zero timeout can
+/// find a key behind a skipped event.
+fn wait_for_event(
+    timeout: Duration,
+    mut poll: impl FnMut(Duration) -> io::Result<bool>,
+    mut read: impl FnMut() -> io::Result<CrosstermEvent>,
+) -> io::Result<Option<Event>> {
+    let start = Instant::now();
+    while poll(timeout.saturating_sub(start.elapsed()))? {
+        if let Some(event) = map_event(read()?) {
+            return Ok(Some(event));
+        }
+    }
+    Ok(None)
+}
+
+fn map_event(event: CrosstermEvent) -> Option<Event> {
+    match event {
+        CrosstermEvent::Key(key) if key.kind != KeyEventKind::Release => {
+            Some(Event::Key(KeyEvent {
+                code: map_key(key.code)?,
+                modifiers: map_modifiers(key.modifiers),
+            }))
+        }
+        CrosstermEvent::Mouse(mouse) => Some(Event::Mouse(MouseEvent {
+            kind: map_mouse(mouse.kind),
+            x: mouse.column,
+            y: mouse.row,
+            modifiers: map_modifiers(mouse.modifiers),
+        })),
+        CrosstermEvent::Resize(width, height) => Some(Event::Resize { width, height }),
+        _ => None,
+    }
+}
+
+fn map_modifiers(modifiers: event::KeyModifiers) -> KeyModifiers {
+    KeyModifiers {
+        shift: modifiers.contains(event::KeyModifiers::SHIFT),
+        ctrl: modifiers.contains(event::KeyModifiers::CONTROL),
+        alt: modifiers.contains(event::KeyModifiers::ALT),
+    }
+}
+
+fn map_mouse(kind: CrosstermMouse) -> MouseEventKind {
+    match kind {
+        CrosstermMouse::Down(button) => MouseEventKind::Press(map_button(button)),
+        CrosstermMouse::Up(button) => MouseEventKind::Release(map_button(button)),
+        CrosstermMouse::Drag(button) => MouseEventKind::Drag(map_button(button)),
+        CrosstermMouse::Moved => MouseEventKind::Move,
+        CrosstermMouse::ScrollUp => MouseEventKind::ScrollUp,
+        CrosstermMouse::ScrollDown => MouseEventKind::ScrollDown,
+        CrosstermMouse::ScrollLeft => MouseEventKind::ScrollLeft,
+        CrosstermMouse::ScrollRight => MouseEventKind::ScrollRight,
+    }
+}
+
+fn map_button(button: event::MouseButton) -> MouseButton {
+    match button {
+        event::MouseButton::Left => MouseButton::Left,
+        event::MouseButton::Middle => MouseButton::Middle,
+        event::MouseButton::Right => MouseButton::Right,
+    }
+}
+
+fn write_style<W: Write>(writer: &mut W, style: Style) -> io::Result<()> {
+    queue!(writer, SetAttribute(Attribute::Reset))?;
+    if style.fg != Color::Reset {
+        queue!(writer, SetForegroundColor(map_color(style.fg)))?;
+    }
+    if style.bg != Color::Reset {
+        queue!(writer, SetBackgroundColor(map_color(style.bg)))?;
+    }
     if style.bold {
         queue!(writer, SetAttribute(Attribute::Bold))?;
     }
@@ -196,8 +298,11 @@ fn map_key(code: CrosstermKey) -> Option<KeyCode> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
     use super::*;
-    use crate::style::Style;
+    use crate::buffer::Buffer;
 
     #[test]
     fn ordinary_red_maps_to_dark_red() {
@@ -213,14 +318,294 @@ mod tests {
         assert!(!CrosstermBackend::new(Vec::new()).restores_on_panic());
     }
 
+    fn drawn(old: &Buffer, new: &Buffer) -> String {
+        let mut backend = CrosstermBackend::new(Vec::new());
+        backend.draw(&new.runs_since(old)).unwrap();
+        String::from_utf8(backend.writer).unwrap()
+    }
+
+    fn line(text: &str, style: Style) -> Buffer {
+        let mut buffer = Buffer::empty(8, 1);
+        buffer.set_string(0, 0, text, style);
+        buffer
+    }
+
     #[test]
     fn draw_writes_cells_and_resets_style() {
+        let output = drawn(&Buffer::empty(8, 1), &line("AB", Style::new().bold()));
+        assert_eq!(output, "\u{1b}[1;1H\u{1b}[0m\u{1b}[1mAB\u{1b}[0m");
+    }
+
+    #[test]
+    fn unchanged_cells_write_nothing() {
+        let buffer = line("A日", Style::new().bold());
+        assert_eq!(drawn(&buffer, &buffer), "");
+    }
+
+    #[test]
+    fn only_the_changed_cell_is_written() {
+        let plain = Style::default();
+        assert_eq!(
+            drawn(&line("abcd", plain), &line("abXd", plain)),
+            "\u{1b}[1;3HX"
+        );
+    }
+
+    #[test]
+    fn a_style_does_not_leak_into_the_next_cell() {
+        let mut buffer = line("AB", Style::new().fg(Color::Indexed(9)).underline());
+        buffer.set_string(1, 0, "B", Style::default());
+        assert_eq!(
+            drawn(&Buffer::empty(8, 1), &buffer),
+            "\u{1b}[1;1H\u{1b}[0m\u{1b}[38;5;9m\u{1b}[4mA\u{1b}[0mB"
+        );
+    }
+
+    #[test]
+    fn position_is_stated_again_after_wide_characters() {
+        let plain = Style::default();
+        assert_eq!(
+            drawn(&Buffer::empty(8, 1), &line("日a", plain)),
+            "\u{1b}[1;1H日\u{1b}[1;3Ha"
+        );
+    }
+
+    #[test]
+    fn a_joined_emoji_blanks_both_columns_first() {
+        let plain = Style::default();
+        assert_eq!(
+            drawn(&line("ab", plain), &line("❤\u{fe0f}", plain)),
+            "\u{1b}[1;1H  \u{1b}[1;1H❤\u{fe0f}"
+        );
+    }
+
+    #[test]
+    fn clear_resets_the_style_first() {
         let mut backend = CrosstermBackend::new(Vec::new());
-        let mut buffer = Buffer::empty(2, 1);
-        buffer.set_string(0, 0, "A", Style::new().bold());
-        backend.draw(&buffer).unwrap();
+        backend.clear().unwrap();
+        assert_eq!(backend.writer, b"\x1b[0m\x1b[2J");
+    }
+
+    #[test]
+    fn random_frames_look_the_same_as_full_repaints() {
+        const SYMBOLS: [&str; 8] = ["a", "b", " ", "日", "本", "e\u{301}", "é", "🙂"];
+        let styles = [
+            Style::default(),
+            Style::new().bold().fg(Color::Red),
+            Style::new().bg(Color::Rgb(1, 2, 3)),
+        ];
+        // A small fixed-seed generator, so a failure repeats.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut random = |limit: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % limit as u64) as usize
+        };
+        let mut shown = Buffer::empty(9, 3);
+        let mut screen = Screen::new(9, 3);
+        for frame in 0..2000 {
+            // Mostly small edits, sometimes a new picture.
+            let mut next = if random(5) == 0 {
+                Buffer::empty(9, 3)
+            } else {
+                shown.clone()
+            };
+            for _ in 0..random(6) {
+                let (x, y) = (random(9) as u16, random(3) as u16);
+                next.set_string(x, y, SYMBOLS[random(8)], styles[random(3)]);
+            }
+            screen.feed(&drawn(&shown, &next));
+            let mut full = Screen::new(9, 3);
+            full.feed(&drawn(&Buffer::empty(9, 3), &next));
+            assert_eq!(screen.cells, full.cells, "frame {frame}");
+            shown = next;
+        }
+    }
+
+    /// A tiny terminal: enough to check what our own output would show.
+    /// As in real ones, writing over half a wide character blanks the rest.
+    struct Screen {
+        width: usize,
+        cells: Vec<(String, String)>,
+        at: usize,
+        style: String,
+    }
+
+    impl Screen {
+        fn new(width: usize, height: usize) -> Self {
+            Self {
+                width,
+                cells: vec![(" ".into(), String::new()); width * height],
+                at: 0,
+                style: String::new(),
+            }
+        }
+
+        fn feed(&mut self, output: &str) {
+            let mut rest = output;
+            while let Some(c) = rest.chars().next() {
+                if let Some(sequence) = rest.strip_prefix("\u{1b}[") {
+                    let end = sequence.find(|c: char| c.is_ascii_alphabetic()).unwrap();
+                    let body = &sequence[..end];
+                    match &sequence[end..=end] {
+                        "H" => {
+                            let (y, x) = body.split_once(';').unwrap();
+                            let (y, x): (usize, usize) = (y.parse().unwrap(), x.parse().unwrap());
+                            self.at = (y - 1) * self.width + x - 1;
+                        }
+                        "m" if body == "0" => self.style.clear(),
+                        "m" => self.style = format!("{};{body}", self.style),
+                        other => panic!("unexpected sequence {other}"),
+                    }
+                    rest = &sequence[end + 1..];
+                    continue;
+                }
+                self.print(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+
+        fn print(&mut self, c: char) {
+            match unicode_width::UnicodeWidthChar::width(c).unwrap() {
+                0 => {
+                    let mut lead = self.at - 1;
+                    if self.cells[lead].0.is_empty() {
+                        lead -= 1;
+                    }
+                    self.cells[lead].0.push(c);
+                }
+                width => {
+                    for at in self.at..self.at + width {
+                        self.break_wide(at);
+                        self.cells[at] = (String::new(), self.style.clone());
+                    }
+                    self.cells[self.at].0.push(c);
+                    self.at += width;
+                }
+            }
+        }
+
+        fn break_wide(&mut self, at: usize) {
+            if self.cells[at].0.is_empty() {
+                self.cells[at - 1].0 = " ".into();
+            }
+            if self.cells.get(at + 1).is_some_and(|c| c.0.is_empty()) {
+                self.cells[at + 1].0 = " ".into();
+            }
+        }
+    }
+
+    fn key(kind: KeyEventKind) -> CrosstermEvent {
+        CrosstermEvent::Key(event::KeyEvent::new_with_kind(
+            CrosstermKey::Char('a'),
+            event::KeyModifiers::ALT,
+            kind,
+        ))
+    }
+
+    #[test]
+    fn polling_skips_events_bruiser_does_not_report() {
+        let queue = RefCell::new(VecDeque::from([
+            CrosstermEvent::FocusGained,
+            key(KeyEventKind::Release),
+            key(KeyEventKind::Press),
+        ]));
+        let event = wait_for_event(
+            Duration::ZERO,
+            |_| Ok(!queue.borrow().is_empty()),
+            || Ok(queue.borrow_mut().pop_front().unwrap()),
+        );
+        let Some(Event::Key(key)) = event.unwrap() else {
+            panic!("the key press should be found");
+        };
+        assert_eq!(key.code, KeyCode::Char('a'));
+        assert!(key.modifiers.alt);
+    }
+
+    #[test]
+    fn skipped_events_do_not_extend_the_timeout() {
+        let timeout = Duration::from_millis(40);
+        let mut waits = Vec::new();
+        // An ignored event arrives every 15 ms, for as long as anyone waits.
+        let event = wait_for_event(
+            timeout,
+            |wait| {
+                waits.push(wait);
+                std::thread::sleep(wait.min(Duration::from_millis(15)));
+                Ok(wait > Duration::from_millis(15))
+            },
+            || Ok(CrosstermEvent::FocusLost),
+        );
+        assert_eq!(event.unwrap(), None);
+        assert!(waits[0] <= timeout);
+        assert!(waits.windows(2).all(|pair| pair[1] < pair[0]));
+        assert!(waits.len() <= 3, "waited {waits:?}");
+    }
+
+    #[test]
+    fn a_polled_event_is_kept_for_reading() {
+        let mut backend = CrosstermBackend::new(Vec::new());
+        let resize = Event::Resize {
+            width: 3,
+            height: 2,
+        };
+        backend.pending = Some(resize.clone());
+        assert!(backend.poll_event(Duration::ZERO).unwrap());
+        assert!(backend.poll_event(Duration::ZERO).unwrap());
+        assert_eq!(backend.read_event().unwrap(), resize);
+        assert_eq!(backend.pending, None);
+    }
+
+    #[test]
+    fn mouse_events_use_bruiser_types() {
+        let mouse = |kind| {
+            map_event(CrosstermEvent::Mouse(event::MouseEvent {
+                kind,
+                column: 300,
+                row: 7,
+                modifiers: event::KeyModifiers::CONTROL,
+            }))
+        };
+        let expected = |kind| {
+            Some(Event::Mouse(MouseEvent {
+                kind,
+                x: 300,
+                y: 7,
+                modifiers: KeyModifiers::ctrl(),
+            }))
+        };
+        for (from, to) in [
+            (
+                CrosstermMouse::Down(event::MouseButton::Left),
+                MouseEventKind::Press(MouseButton::Left),
+            ),
+            (
+                CrosstermMouse::Up(event::MouseButton::Right),
+                MouseEventKind::Release(MouseButton::Right),
+            ),
+            (
+                CrosstermMouse::Drag(event::MouseButton::Middle),
+                MouseEventKind::Drag(MouseButton::Middle),
+            ),
+            (CrosstermMouse::Moved, MouseEventKind::Move),
+            (CrosstermMouse::ScrollUp, MouseEventKind::ScrollUp),
+            (CrosstermMouse::ScrollDown, MouseEventKind::ScrollDown),
+            (CrosstermMouse::ScrollLeft, MouseEventKind::ScrollLeft),
+            (CrosstermMouse::ScrollRight, MouseEventKind::ScrollRight),
+        ] {
+            assert_eq!(mouse(from), expected(to));
+        }
+    }
+
+    #[test]
+    fn leaving_always_stops_the_mouse_and_shows_the_cursor() {
+        let mut backend = CrosstermBackend::new(Vec::new());
+        // Raw mode was never on, so only the written part matters here.
+        let _ = backend.leave();
         let output = String::from_utf8(backend.writer).unwrap();
-        assert!(output.contains('A'));
-        assert!(output.contains("\u{1b}[1m"));
+        for sequence in ["[?1000l", "[?1003l", "[?1006l", "[0m", "[?25h", "[?1049l"] {
+            assert!(output.contains(sequence), "missing {sequence}");
+        }
     }
 }

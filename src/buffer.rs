@@ -1,6 +1,7 @@
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use crate::backend::Run;
 use crate::cell::Cell;
 use crate::layout::Rect;
 use crate::style::Style;
@@ -112,6 +113,58 @@ impl Buffer {
         }
         for y in 0..height {
             self.set_string(0, y, &symbol.repeat(usize::from(width)), style);
+        }
+    }
+
+    /// The cells that differ from `shown`, as horizontal runs.
+    ///
+    /// Both buffers must be the same size. A run never starts or ends inside a
+    /// wide character of either buffer, so drawing it cannot leave half of an
+    /// old character behind or print half of a new one.
+    pub(crate) fn runs_since<'a>(&'a self, shown: &Buffer) -> Vec<Run<'a>> {
+        debug_assert_eq!(self.area, shown.area);
+        let mut runs = Vec::new();
+        let width = usize::from(self.width());
+        if width == 0 {
+            return runs;
+        }
+        let rows = self
+            .cells
+            .chunks_exact(width)
+            .zip(shown.cells.chunks_exact(width));
+        for (y, (new, old)) in (0..self.height()).zip(rows) {
+            let splits_wide = |x: usize| new[x].is_continuation() || old[x].is_continuation();
+            let mut x = 0;
+            while x < width {
+                if new[x] == old[x] {
+                    x += 1;
+                    continue;
+                }
+                let mut start = x;
+                while start > 0 && splits_wide(start) {
+                    start -= 1;
+                }
+                let mut end = x + 1;
+                while end < width && (new[end] != old[end] || splits_wide(end)) {
+                    end += 1;
+                }
+                runs.push(Run {
+                    x: start as u16,
+                    y,
+                    cells: &new[start..end],
+                });
+                x = end;
+            }
+        }
+        runs
+    }
+
+    /// Copy a run into this buffer. Anything outside the buffer is ignored.
+    pub(crate) fn apply(&mut self, run: &Run<'_>) {
+        for (x, cell) in (run.x..self.width()).zip(run.cells) {
+            if let Some(target) = self.get_mut(x, run.y) {
+                target.clone_from(cell);
+            }
         }
     }
 
@@ -405,6 +458,79 @@ mod tests {
         assert!(buffer.get(1, 0).unwrap().is_continuation());
         assert_eq!(buffer.get(1, 0).unwrap().width(), 0);
         assert_display_invariants(&buffer);
+    }
+
+    fn runs(old: &str, new: &str) -> Vec<(u16, usize)> {
+        let mut shown = Buffer::empty(8, 1);
+        shown.set_string(0, 0, old, Style::default());
+        let mut next = Buffer::empty(8, 1);
+        next.set_string(0, 0, new, Style::default());
+        let runs = next.runs_since(&shown);
+        for run in &runs {
+            shown.apply(run);
+        }
+        assert_eq!(shown, next);
+        runs.iter().map(|run| (run.x, run.cells.len())).collect()
+    }
+
+    #[test]
+    fn equal_buffers_have_no_runs() {
+        assert_eq!(runs("A日e\u{301}", "A日e\u{301}"), []);
+        assert!(
+            Buffer::empty(0, 3)
+                .runs_since(&Buffer::empty(0, 3))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn runs_cover_only_the_changed_cells() {
+        assert_eq!(runs("abcdefgh", "abXdeYZh"), [(2, 1), (5, 2)]);
+    }
+
+    #[test]
+    fn runs_do_not_cross_rows() {
+        let shown = Buffer::empty(2, 2);
+        let mut next = shown.clone();
+        next.set_string(1, 0, "a", Style::default());
+        next.set_string(0, 1, "b", Style::default());
+        let runs = next.runs_since(&shown);
+        assert_eq!(runs.len(), 2);
+        assert_eq!((runs[0].x, runs[0].y), (1, 0));
+        assert_eq!((runs[1].x, runs[1].y), (0, 1));
+    }
+
+    #[test]
+    fn runs_keep_wide_characters_whole() {
+        assert_eq!(runs("日", "語"), [(0, 2)]);
+        assert_eq!(runs("日", "ab"), [(0, 2)]);
+        assert_eq!(runs("ab", "日"), [(0, 2)]);
+        assert_eq!(runs("日", ""), [(0, 2)]);
+        // Shifted by one column, so old and new pairs overlap.
+        assert_eq!(runs("日本x", "a日本"), [(0, 5)]);
+        assert_eq!(runs("a日本", "日本x"), [(0, 5)]);
+    }
+
+    #[test]
+    fn a_change_beside_a_wide_character_leaves_it_alone() {
+        assert_eq!(runs("a日b", "x日y"), [(0, 1), (3, 1)]);
+    }
+
+    #[test]
+    fn a_combining_mark_alone_is_a_change() {
+        assert_eq!(runs("ae", "ae\u{301}"), [(1, 1)]);
+        assert_eq!(runs("日", "日\u{301}"), [(0, 2)]);
+    }
+
+    #[test]
+    fn a_style_change_alone_is_a_change() {
+        let mut shown = Buffer::empty(4, 1);
+        shown.set_string(0, 0, "a日b", Style::default());
+        let mut next = shown.clone();
+        next.set_string(1, 0, "日", Style::new().bold());
+        let runs = next.runs_since(&shown);
+        assert_eq!(runs.len(), 1);
+        assert_eq!((runs[0].x, runs[0].cells.len()), (1, 2));
     }
 
     fn assert_wide_invariants(buffer: &Buffer) {

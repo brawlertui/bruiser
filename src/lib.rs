@@ -14,11 +14,11 @@ mod style;
 mod terminal;
 mod widget;
 
-pub use backend::{Backend, TestBackend};
+pub use backend::{Backend, Run, TestBackend};
 pub use buffer::Buffer;
 pub use cell::Cell;
 pub use crossterm::CrosstermBackend;
-pub use event::{Event, KeyCode, KeyEvent, KeyModifiers};
+pub use event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 pub use layout::{Rect, Size};
 pub use style::{Color, Style};
 pub use terminal::{Frame, Terminal, run};
