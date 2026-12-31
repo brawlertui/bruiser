@@ -10,6 +10,7 @@ The one plan for Bruiser. A box is ticked when the thing works, or the decision 
 - [x] Crossterm is the first backend. Other backends can follow when there is a real need
 - [x] Useful on its own. No MoonPie, Rumble or Ruckus requirement
 - [x] Higher-level widgets, components and themes belong in Brawl
+- [x] Part of BrawlerTUI by Jupiter Mission. The crates.io package is `brawlertui-bruiser`; the repository, the library name and `use bruiser::...` stay as they are
 
 ## Verified behaviour
 
@@ -28,12 +29,12 @@ Checked on 31 December 2026 with `rustc 1.100.1`:
 - [x] In a pseudo-terminal: scripted mouse input painted, erased and stopped with capture off
 - [x] In foot, by hand: Finn checked the mouse in `sketch`
 - [x] Declared minimum Rust version: 1.85, matching edition 2024 and `unicode-segmentation` 1.14
-- [x] Tested compiler: `rustc 1.100.1`. A compile on rustc 1.85 itself was not run, because that toolchain is not installed on this laptop
+- [x] Tested compiler: `rustc 1.100.1`. Rust 1.85.0 was checked later: see [Release 0.1.0](#release-010)
 - [x] No third-party terminal UI crate in `Cargo.toml`, `Cargo.lock`, or `cargo tree`
 
-Not verified yet: a compile on rustc 1.85 itself, and any terminal emulator other than foot and Ruckus.
+Not verified yet: any terminal emulator other than foot and Ruckus.
 
-Mouse input needs a terminal that reports it. Ruckus does not yet, so `sketch` works there from the keyboard only.
+Mouse input needs a terminal that reports it. Ruckus did not when these checks were made. It has gained mouse reporting since, and its own automated checks cover `sketch`.
 
 Known limit: terminals disagree on the width of some characters. Bruiser places the next drawn cell explicitly after each non-ASCII character, but a terminal that draws one wider than expected can still cover a neighbour that did not change.
 
@@ -75,6 +76,26 @@ Checked with `rustc 1.100.1`: formatting, Clippy, 81 tests and both example buil
 Checked with `rustc 1.100.1`: formatting, Clippy, 83 tests and both example builds. The tests of Brawl `82b0aaf` pass with this change.
 
 Checked by eye in a container, in VTE 0.80.1 and Konsole 25.04.2: before, `song` + U+202E + `gpj.exe` read as ending in `.jpg`, and the next column was reversed too. After, it reads `songgpj.exe` and the column stays put. pterm 0.83 looked the same before and after. Ordinary Arabic, Hebrew, Persian, accented and emoji text gave identical pixels in all three.
+
+## Release 0.1.0
+
+The first release, as `brawlertui-bruiser`. Prepared, not published.
+
+- [x] Package name, metadata and a short list of packaged files: source, examples, README and licence
+- [x] Library name still `bruiser`
+- [x] A front page for the API documentation, with an example the tests compile
+- [x] Rust 1.85.0: Clippy, 83 tests and the documentation example in debug and release builds, and both example builds
+- [x] Rust 1.100.1: the same, plus formatting and documentation with no warnings
+- [x] The tests also pass with `unicode-width` 0.2.0, the oldest version allowed
+- [x] Brawl `a126362` passes its 34 tests on Rust 1.85.0 with this package and no change to its source
+- [x] `cargo publish --dry-run`
+- [ ] Finn's approval to publish, then `cargo publish` and a release tag
+
+Compiled for Windows with Rust 1.85.0, but never run there. macOS has not been tried.
+
+About 120 public items, mostly fields and enum variants with plain names, have no documentation comment of their own.
+
+Later versions of 0.1 must stay compatible with this one. Adding a key, an event or a style field would break that, because applications can match and build those types directly, so such a change means 0.2.0.
 
 ## Later
 

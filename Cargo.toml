@@ -1,5 +1,5 @@
 [package]
-name = "bruiser"
+name = "brawlertui-bruiser"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
@@ -8,7 +8,12 @@ repository = "https://github.com/jupitermission/bruiser"
 license = "MIT"
 keywords = ["tui", "terminal", "ui"]
 categories = ["command-line-interface"]
-publish = false
+publish = ["crates-io"]
+include = ["/src/**/*.rs", "/examples/*.rs", "/README.md", "/LICENSE"]
+
+# The package has the BrawlerTUI prefix. Code still says `use bruiser::...`.
+[lib]
+name = "bruiser"
 
 [dependencies]
 crossterm = "0.29"
