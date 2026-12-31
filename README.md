@@ -13,7 +13,8 @@ Bruiser implements its own TUI foundations from first principles. It owns its AP
 - A cell buffer with grapheme clusters and display width
 - Immediate-mode drawing, sending only the cells that changed
 - A full repaint after a resize or a failed frame
-- Basic rectangles
+- Basic rectangles, which can be split in two
+- Text measuring that matches what is drawn
 - Colours and text style
 - A backend trait, with Crossterm as the first backend
 - Terminal raw mode, alternate screen, and restore, including after a panic

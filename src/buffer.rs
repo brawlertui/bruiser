@@ -69,18 +69,7 @@ impl Buffer {
 
         let limit = right.min(self.width());
         let mut col = x;
-        for grapheme in text.graphemes(true) {
-            if grapheme.chars().any(char::is_control) {
-                if grapheme == "\t" {
-                    if col >= limit || !self.put_grapheme(col, y, " ", 1, style) {
-                        break;
-                    }
-                    col = col.saturating_add(1);
-                }
-                continue;
-            }
-
-            let width = display_width(grapheme);
+        for (grapheme, width) in graphemes(text) {
             if width == 0 {
                 // Attach only to a cell this call has already written, and only
                 // while that cell still sits inside the drawing bounds.
@@ -89,13 +78,13 @@ impl Buffer {
                 }
                 continue;
             }
-            if col.saturating_add(u16::from(width)) > limit {
+            if col.saturating_add(width) > limit {
                 break;
             }
-            if !self.put_grapheme(col, y, grapheme, width, style) {
+            if !self.put_grapheme(col, y, grapheme, width as u8, style) {
                 break;
             }
-            col = col.saturating_add(u16::from(width));
+            col = col.saturating_add(width);
         }
     }
 
@@ -246,6 +235,25 @@ impl Buffer {
             None
         }
     }
+}
+
+/// Split `text` into the characters a [`Buffer`] draws, each with the number of
+/// columns it takes: 0, 1 or 2.
+///
+/// Drawing uses this same function, so measuring with it always agrees with
+/// what appears. A tab comes back as one space. Other control characters,
+/// including line breaks, are left out. A zero-width character joins the one
+/// drawn before it, and is dropped at the start of a draw.
+pub fn graphemes(text: &str) -> impl Iterator<Item = (&str, u16)> {
+    text.graphemes(true).filter_map(|grapheme| {
+        if grapheme == "\t" {
+            Some((" ", 1))
+        } else if grapheme.chars().any(char::is_control) {
+            None
+        } else {
+            Some((grapheme, u16::from(display_width(grapheme))))
+        }
+    })
 }
 
 fn display_width(grapheme: &str) -> u8 {
@@ -471,6 +479,35 @@ mod tests {
         }
         assert_eq!(shown, next);
         runs.iter().map(|run| (run.x, run.cells.len())).collect()
+    }
+
+    #[test]
+    fn graphemes_measure_what_a_draw_covers() {
+        for text in [
+            "",
+            "plain",
+            "a\tb",
+            "a\r\nb\u{7}c",
+            "日本語 text",
+            "e\u{301}e",
+            "👩‍👩‍👧 family",
+            "🇬🇧 flag",
+            "a\u{200b}b",
+        ] {
+            let measured: u16 = graphemes(text).map(|(_, width)| width).sum();
+            let mut buffer = Buffer::empty(40, 1);
+            buffer.set_string(0, 0, text, Style::new().bold());
+            let drawn = (0..40)
+                .filter(|&x| buffer.get(x, 0).unwrap().style().bold)
+                .count();
+            assert_eq!(usize::from(measured), drawn, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn graphemes_keep_clusters_whole_and_replace_controls() {
+        let found: Vec<_> = graphemes("e\u{301}\t日\u{7}\n").collect();
+        assert_eq!(found, [("e\u{301}", 1), (" ", 1), ("日", 2)]);
     }
 
     #[test]
