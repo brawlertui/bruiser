@@ -17,12 +17,13 @@ Checked on 31 December 2026 with `rustc 1.100.1`:
 
 - [x] `cargo fmt --check`
 - [x] `cargo clippy --all-targets -- -D warnings`
-- [x] `cargo test --locked`: 75 tests passed
+- [x] `cargo test --locked`: 77 tests passed, in debug and release builds
 - [x] `cargo build --locked --examples`
 - [x] Both examples in foot 1.29.0 on Hyprland: drawing, typing, the cursor, live resizing and quitting
 - [x] Both examples in Ruckus `14d5074`: drawing, typing, the cursor, live resizing and quitting, and a panic gave the shell back
 - [x] In foot and in Ruckus, 40 frames alternating wide and narrow text left the same pixels as a full repaint
 - [x] In a pseudo-terminal: 200 equal frames sent only the first one, and the terminal was restored after a quit, an error, a panic and a caught panic
+- [x] In a pseudo-terminal: a panic caught inside the drawing callback set the terminal up again before the frame was drawn
 - [x] In a pseudo-terminal: a 500 ms poll ended on time in six runs under a nonstop stream of ignored events
 - [x] In a pseudo-terminal: scripted mouse input painted, erased and stopped with capture off
 - [x] In foot, by hand: Finn checked the mouse in `sketch`
