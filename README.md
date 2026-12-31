@@ -22,7 +22,7 @@ Bruiser implements its own TUI foundations from first principles. It owns its AP
 - Cursor placement
 - A small widget trait
 
-Higher-level widgets are later work. Widgets, themes and controls will live in [Brawl](https://github.com/jupitermission), once that library exists.
+Higher-level widgets, components and themes live in [Brawl](https://github.com/jupitermission/brawl), a separate library built on Bruiser. Its first widgets work, and it has not been released.
 
 ## Try it
 
@@ -51,7 +51,7 @@ A small canvas: drag to paint, right-drag to erase, type to write, and resize th
 
 MoonPie and Ruckus are separate Jupiter Mission projects.
 
-Each library is meant to be useful on its own. No desktop or distribution is required, and no other project uses Bruiser yet.
+Each library is meant to be useful on its own. No desktop or distribution is required. Brawl is the only other project that uses Bruiser so far.
 
 ## Licence
 
