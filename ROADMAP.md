@@ -68,6 +68,14 @@ Small additions that Brawl's first widgets need. They belong here because Brawl 
 
 Checked with `rustc 1.100.1`: formatting, Clippy, 81 tests and both example builds.
 
+## Corrections
+
+- [x] Leave out the 12 invisible characters that change text direction (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), in drawing and in `graphemes`. They could make a name or path read in a false order in a terminal that reorders text. Arabic and Hebrew letters, accents, joiners and emoji are unchanged
+
+Checked with `rustc 1.100.1`: formatting, Clippy, 83 tests and both example builds. The tests of Brawl `82b0aaf` pass with this change.
+
+Not verified: the effect by eye in a terminal that reorders text. None is installed here.
+
 ## Later
 
 - [ ] Further layout helpers, once a real screen needs them

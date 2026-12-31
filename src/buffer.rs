@@ -242,18 +242,35 @@ impl Buffer {
 ///
 /// Drawing uses this same function, so measuring with it always agrees with
 /// what appears. A tab comes back as one space. Other control characters,
-/// including line breaks, are left out. A zero-width character joins the one
-/// drawn before it, and is dropped at the start of a draw.
+/// including line breaks, are left out, and so are the 12 invisible characters
+/// that change the direction of the text around them. Any other zero-width
+/// character joins the one drawn before it, and is dropped at the start of a
+/// draw.
 pub fn graphemes(text: &str) -> impl Iterator<Item = (&str, u16)> {
     text.graphemes(true).filter_map(|grapheme| {
         if grapheme == "\t" {
             Some((" ", 1))
-        } else if grapheme.chars().any(char::is_control) {
+        } else if grapheme
+            .chars()
+            .any(|c| c.is_control() || is_direction_control(c))
+        {
             None
         } else {
             Some((grapheme, u16::from(display_width(grapheme))))
         }
     })
+}
+
+/// Whether `c` has Unicode's `Bidi_Control` property. A terminal that reorders
+/// text could let one of these show a name or path in a false order.
+///
+/// Unicode never puts one in a cluster with other characters, so leaving out
+/// its cluster loses nothing else.
+fn is_direction_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 fn display_width(grapheme: &str) -> u8 {
@@ -508,6 +525,77 @@ mod tests {
     fn graphemes_keep_clusters_whole_and_replace_controls() {
         let found: Vec<_> = graphemes("e\u{301}\t日\u{7}\n").collect();
         assert_eq!(found, [("e\u{301}", 1), (" ", 1), ("日", 2)]);
+    }
+
+    /// Every character Unicode gives the `Bidi_Control` property.
+    const DIRECTION_CONTROLS: [char; 12] = [
+        '\u{61c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}',
+        '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+    ];
+
+    /// Draw `text`, check that it covers the columns `graphemes` measured, and
+    /// return the text left in those cells.
+    fn draw_and_measure(text: &str) -> (String, u16) {
+        let measured = graphemes(text).map(|(_, width)| width).sum();
+        let mut buffer = Buffer::empty(40, 1);
+        buffer.set_string(0, 0, text, Style::new().bold());
+        let drawn: Vec<_> = (0..40)
+            .map(|x| buffer.get(x, 0).unwrap())
+            .filter(|cell| cell.style().bold)
+            .collect();
+        assert_eq!(drawn.len(), usize::from(measured), "{text:?}");
+        assert_display_invariants(&buffer);
+        (drawn.iter().map(|cell| cell.symbol()).collect(), measured)
+    }
+
+    #[test]
+    fn direction_controls_are_left_out_wherever_they_appear() {
+        for c in DIRECTION_CONTROLS {
+            for (text, expected, width) in [
+                (format!("{c}"), "", 0),
+                (format!("{c}{c}"), "", 0),
+                (format!("{c}ab"), "ab", 2),
+                (format!("ab{c}"), "ab", 2),
+                (format!("a{c}b"), "ab", 2),
+                (format!("a{c}{c}b"), "ab", 2),
+                (format!("日{c}本"), "日本", 4),
+                (format!("e{c}\u{301}x"), "e\u{301}x", 2),
+                (format!("e\u{301}{c}x"), "e\u{301}x", 2),
+                (format!("א{c}ب"), "אب", 2),
+                (format!("👩‍👩‍👧{c}!"), "👩‍👩‍👧!", 3),
+                // Splitting a joined emoji leaves its parts measured apart.
+                (format!("👩{c}\u{200d}👧"), "👩\u{200d}👧", 4),
+            ] {
+                assert_eq!(
+                    draw_and_measure(&text),
+                    (expected.to_string(), width),
+                    "{text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn text_without_direction_controls_is_drawn_unchanged() {
+        for text in [
+            "مرحبا بالعالم",
+            "مُحَمَّد",
+            "שלום עולם",
+            "שָׁלוֹם",
+            "abc שלום 123",
+            "می\u{200c}خواهم",
+            "क्\u{200d}ष",
+            "e\u{301} n\u{303}",
+            "👩‍👩‍👧 👍🏽 🇬🇧",
+            "❤\u{fe0f} 1\u{fe0f}\u{20e3}",
+            // The nearest neighbours of the characters left out.
+            "a\u{61b}\u{61d}",
+            "a\u{200b}\u{200c}\u{200d}\u{2010}",
+            "a\u{202f}",
+            "a\u{2060}\u{2064}\u{206a}",
+        ] {
+            assert_eq!(draw_and_measure(text).0, text);
+        }
     }
 
     #[test]
