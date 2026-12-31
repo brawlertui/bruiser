@@ -85,13 +85,13 @@ The first release, as `brawlertui-bruiser`. Prepared, not published.
 - [x] Library name still `bruiser`
 - [x] A front page for the API documentation, with an example the tests compile
 - [x] Rust 1.85.0: Clippy, 83 tests and the documentation example in debug and release builds, and both example builds
-- [x] Rust 1.100.1: the same, plus formatting and documentation with no warnings
+- [x] Rust 1.100.1 and 1.101.0, the newest stable on 31 December 2026: the same, plus formatting and documentation with no warnings
 - [x] The tests also pass with `unicode-width` 0.2.0, the oldest version allowed
 - [x] Brawl `a126362` passes its 34 tests on Rust 1.85.0 with this package and no change to its source
 - [x] `cargo publish --dry-run`
 - [ ] Finn's approval to publish, then `cargo publish` and a release tag
 
-Compiled for Windows with Rust 1.85.0, but never run there. macOS has not been tried.
+Compiles for Windows (`x86_64-pc-windows-msvc`) and macOS on Apple silicon (`aarch64-apple-darwin`). It has not been run on either, so nothing is claimed about how it behaves there.
 
 About 120 public items, mostly fields and enum variants with plain names, have no documentation comment of their own.
 

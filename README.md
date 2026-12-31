@@ -37,7 +37,7 @@ brawlertui-bruiser = "0.1"
 use bruiser::{Terminal, Text};
 ```
 
-It needs Rust 1.85 or later. The tests pass with Rust 1.85.0 and 1.100.1. It has been used in the foot and Ruckus terminals on Arch Linux, and not yet in others.
+It needs Rust 1.85 or later. The tests pass with Rust 1.85.0, 1.100.1 and 1.101.0 on Linux. It has been used in the foot and Ruckus terminals on Arch Linux, and not yet in others. It compiles for Windows and for macOS on Apple silicon, but has not been run on either.
 
 ## Try it
 
