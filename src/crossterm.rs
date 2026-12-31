@@ -164,9 +164,9 @@ impl<W: Write> Backend for CrosstermBackend<W> {
 
 /// Wait for an event Bruiser reports, skipping the others.
 ///
-/// Skipped events do not extend the wait: it ends `timeout` after it began.
-/// Events already queued by then are still looked at, so a zero timeout can
-/// find a key behind a skipped event.
+/// Skipped events do not extend the wait. Once `timeout` has passed, one more
+/// skipped event ends it, even if others are queued. They stay queued for the
+/// next call.
 fn wait_for_event(
     timeout: Duration,
     mut poll: impl FnMut(Duration) -> io::Result<bool>,
@@ -176,6 +176,9 @@ fn wait_for_event(
     while poll(timeout.saturating_sub(start.elapsed()))? {
         if let Some(event) = map_event(read()?) {
             return Ok(Some(event));
+        }
+        if start.elapsed() >= timeout {
+            break;
         }
     }
     Ok(None)
@@ -511,12 +514,18 @@ mod tests {
             key(KeyEventKind::Release),
             key(KeyEventKind::Press),
         ]));
-        let event = wait_for_event(
-            Duration::ZERO,
-            |_| Ok(!queue.borrow().is_empty()),
-            || Ok(queue.borrow_mut().pop_front().unwrap()),
-        );
-        let Some(Event::Key(key)) = event.unwrap() else {
+        let wait = |timeout| {
+            wait_for_event(
+                timeout,
+                |_| Ok(!queue.borrow().is_empty()),
+                || Ok(queue.borrow_mut().pop_front().unwrap()),
+            )
+            .unwrap()
+        };
+        // With no time to wait, each call looks at one event and loses nothing.
+        assert_eq!(wait(Duration::ZERO), None);
+        assert_eq!(queue.borrow().len(), 2);
+        let Some(Event::Key(key)) = wait(Duration::from_secs(5)) else {
             panic!("the key press should be found");
         };
         assert_eq!(key.code, KeyCode::Char('a'));
@@ -541,6 +550,24 @@ mod tests {
         assert!(waits[0] <= timeout);
         assert!(waits.windows(2).all(|pair| pair[1] < pair[0]));
         assert!(waits.len() <= 3, "waited {waits:?}");
+    }
+
+    #[test]
+    fn an_endless_queue_of_skipped_events_does_not_extend_the_timeout() {
+        for timeout in [Duration::ZERO, Duration::from_millis(30)] {
+            let start = Instant::now();
+            let event = wait_for_event(
+                timeout,
+                |_| Ok(true),
+                || {
+                    // Far past any timeout here: fail instead of hanging.
+                    assert!(start.elapsed() < Duration::from_secs(2), "still polling");
+                    Ok(CrosstermEvent::FocusGained)
+                },
+            );
+            assert_eq!(event.unwrap(), None);
+            assert!(start.elapsed() >= timeout);
+        }
     }
 
     #[test]
