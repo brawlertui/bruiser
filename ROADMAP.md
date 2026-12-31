@@ -74,7 +74,7 @@ Checked with `rustc 1.100.1`: formatting, Clippy, 81 tests and both example buil
 
 Checked with `rustc 1.100.1`: formatting, Clippy, 83 tests and both example builds. The tests of Brawl `82b0aaf` pass with this change.
 
-Not verified: the effect by eye in a terminal that reorders text. None is installed here.
+Checked by eye in a container, in VTE 0.80.1 and Konsole 25.04.2: before, `song` + U+202E + `gpj.exe` read as ending in `.jpg`, and the next column was reversed too. After, it reads `songgpj.exe` and the column stays put. pterm 0.83 looked the same before and after. Ordinary Arabic, Hebrew, Persian, accented and emoji text gave identical pixels in all three.
 
 ## Later
 
