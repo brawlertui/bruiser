@@ -48,6 +48,8 @@ impl Frame<'_> {
         self.buffer.area()
     }
 
+    /// The buffer to draw into. Its size must not change: see
+    /// [`Terminal::draw`].
     pub fn buffer_mut(&mut self) -> &mut Buffer {
         self.buffer
     }
@@ -133,6 +135,9 @@ impl<B: Backend> Terminal<B> {
     /// The frame starts blank, so leftover cells do not remain. A frame equal to
     /// the one on screen sends nothing. If this fails, the next frame clears the
     /// screen and repaints all of it.
+    ///
+    /// The callback must leave the frame's buffer at the size it was given.
+    /// Otherwise this returns [`io::ErrorKind::InvalidInput`] and sends nothing.
     pub fn draw<F>(&mut self, draw: F) -> io::Result<()>
     where
         F: FnOnce(&mut Frame<'_>),
@@ -141,10 +146,12 @@ impl<B: Backend> Terminal<B> {
         let (width, height) = self.backend.size()?;
         if (width, height) != self.size() {
             self.shown.resize(width, height);
-            self.next.resize(width, height);
             self.stale = true;
-        } else {
+        }
+        if self.next.area() == self.shown.area() {
             self.next.reset();
+        } else {
+            self.next.resize(width, height);
         }
         let mut frame = Frame {
             buffer: &mut self.next,
@@ -152,6 +159,15 @@ impl<B: Backend> Terminal<B> {
         };
         draw(&mut frame);
         let cursor = frame.cursor;
+        // Safe code can resize or replace the buffer it is lent.
+        if self.next.area() != self.shown.area() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the frame's buffer changed size while drawing",
+            ));
+        }
+        // The callback may have caught a panic that restored the terminal.
+        self.resume_after_panic()?;
 
         let repaint = self.stale;
         // Until the flush succeeds, there is no telling what the screen shows.
@@ -826,6 +842,47 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_resized_by_the_callback_is_refused() {
+        type Change = fn(&mut Buffer);
+        let changes: [Change; 5] = [
+            |buffer| buffer.resize(2, 1),
+            |buffer| buffer.resize(9, 1),
+            |buffer| buffer.resize(4, 5),
+            |buffer| buffer.resize(0, 0),
+            // Replacing the whole buffer does the same without `resize`.
+            |buffer| *buffer = Buffer::empty(1, 4),
+        ];
+        for change in changes {
+            let mut terminal = Recorder::terminal(4, 1);
+            show(&mut terminal, "ab", Some((1, 0))).unwrap();
+
+            terminal.backend_mut().calls.clear();
+            let error = terminal
+                .draw(|frame| change(frame.buffer_mut()))
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            // Nothing was sent, so the last frame still stands.
+            assert!(terminal.backend().calls.is_empty());
+            assert!(show(&mut terminal, "ab", Some((1, 0))).unwrap().is_empty());
+
+            // The same when a panic cuts the callback short.
+            let result = panic::catch_unwind(AssertUnwindSafe(|| {
+                terminal.draw(|frame| {
+                    change(frame.buffer_mut());
+                    panic!("after resizing");
+                })
+            }));
+            assert!(result.is_err());
+            assert_eq!(
+                show(&mut terminal, "abc", Some((1, 0))).unwrap(),
+                ["cursor None", "draw 1", "cursor Some((1, 0))", "flush"]
+            );
+            assert_eq!(terminal.size(), (4, 1));
+            assert_eq!(terminal.backend().screen.buffer(), &terminal.shown);
+        }
+    }
+
+    #[test]
     fn a_new_size_repaints_everything() {
         let mut terminal = Recorder::terminal(4, 1);
         show(&mut terminal, "abcd", Some((3, 0))).unwrap();
@@ -906,6 +963,33 @@ mod tests {
         assert_eq!(*calls.borrow(), ["enter", "leave"]);
     }
 
+    #[test]
+    fn a_panic_caught_while_drawing_enters_again_before_any_output() {
+        let _guard = session_test_guard();
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut terminal = Terminal::with_backend(PanicBackend(calls.clone())).unwrap();
+        terminal.set_mouse_capture(true).unwrap();
+        terminal.draw(|_| {}).unwrap();
+        calls.borrow_mut().clear();
+
+        let frame = |frame: &mut Frame<'_>, panics: bool| {
+            if panics {
+                // What the hook does, before the callback catches the panic.
+                LEFT_BY_PANIC.store(true, Ordering::SeqCst);
+            }
+            frame.render_widget(Text::new("ab"), frame.area());
+        };
+        terminal.draw(|f| frame(f, true)).unwrap();
+        assert_eq!(*calls.borrow(), ["enter", "mouse true", "clear", "draw"]);
+
+        // The session is whole again: nothing to repeat, and one leave.
+        calls.borrow_mut().clear();
+        terminal.draw(|f| frame(f, false)).unwrap();
+        assert!(calls.borrow().is_empty());
+        drop(terminal);
+        assert_eq!(*calls.borrow(), ["leave"]);
+    }
+
     struct PanicBackend(std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>);
 
     impl Backend for PanicBackend {
@@ -919,6 +1003,7 @@ mod tests {
         }
 
         fn draw(&mut self, _runs: &[Run<'_>]) -> io::Result<()> {
+            self.0.borrow_mut().push("draw");
             Ok(())
         }
 
