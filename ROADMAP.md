@@ -59,9 +59,18 @@ Known limit: terminals disagree on the width of some characters. Bruiser places 
 - [x] A second example that uses keys beyond quit
 - [x] Mouse events
 
+## Foundations for Brawl
+
+Small additions that Brawl's first widgets need. They belong here because Brawl must not measure text differently from the buffer that draws it.
+
+- [x] `graphemes`: each drawn character with its width, used by the buffer itself
+- [x] `Rect::split_top` and `Rect::split_left`
+
+Checked with `rustc 1.100.1`: formatting, Clippy, 81 tests and both example builds.
+
 ## Later
 
-- [ ] Layout helpers, once a real screen needs them
+- [ ] Further layout helpers, once a real screen needs them
 - [ ] More backends, only when a real use appears
 - [ ] Brawl widgets built on this crate
 

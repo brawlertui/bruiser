@@ -15,7 +15,7 @@ mod terminal;
 mod widget;
 
 pub use backend::{Backend, Run, TestBackend};
-pub use buffer::Buffer;
+pub use buffer::{Buffer, graphemes};
 pub use cell::Cell;
 pub use crossterm::CrosstermBackend;
 pub use event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};

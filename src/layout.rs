@@ -50,6 +50,38 @@ impl Rect {
         x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
     }
 
+    /// Cut off the top `height` rows. Returns the top part and the rest.
+    ///
+    /// The two parts always cover the whole rectangle. If it is too short, the
+    /// top part takes all of it and the rest is empty.
+    pub fn split_top(self, height: u16) -> (Self, Self) {
+        let height = height.min(self.height);
+        (
+            Self { height, ..self },
+            Self {
+                y: self.y.saturating_add(height),
+                height: self.height - height,
+                ..self
+            },
+        )
+    }
+
+    /// Cut off the left `width` columns. Returns the left part and the rest.
+    ///
+    /// The two parts always cover the whole rectangle. If it is too narrow, the
+    /// left part takes all of it and the rest is empty.
+    pub fn split_left(self, width: u16) -> (Self, Self) {
+        let width = width.min(self.width);
+        (
+            Self { width, ..self },
+            Self {
+                x: self.x.saturating_add(width),
+                width: self.width - width,
+                ..self
+            },
+        )
+    }
+
     pub fn intersection(self, other: Self) -> Self {
         let x = self.x.max(other.x);
         let y = self.y.max(other.y);
@@ -89,5 +121,32 @@ mod tests {
         let a = Rect::new(0, 0, 2, 2);
         let b = Rect::new(4, 4, 2, 2);
         assert!(a.intersection(b).is_empty());
+    }
+
+    #[test]
+    fn splits_share_out_every_cell() {
+        let rect = Rect::new(2, 3, 10, 6);
+        assert_eq!(
+            rect.split_top(2),
+            (Rect::new(2, 3, 10, 2), Rect::new(2, 5, 10, 4))
+        );
+        assert_eq!(
+            rect.split_left(4),
+            (Rect::new(2, 3, 4, 6), Rect::new(6, 3, 6, 6))
+        );
+    }
+
+    #[test]
+    fn splits_beyond_the_edge_leave_an_empty_rest() {
+        let rect = Rect::new(2, 3, 10, 6);
+        let (top, rest) = rect.split_top(u16::MAX);
+        assert_eq!(top, rect);
+        assert!(rest.is_empty());
+        let (left, rest) = rect.split_left(u16::MAX);
+        assert_eq!(left, rect);
+        assert!(rest.is_empty());
+        assert!(rect.split_top(0).0.is_empty());
+        let (a, b) = Rect::default().split_left(3);
+        assert!(a.is_empty() && b.is_empty());
     }
 }
