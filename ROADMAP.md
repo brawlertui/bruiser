@@ -101,7 +101,7 @@ Later versions of 0.1 must stay compatible with this one. Adding a key, an event
 
 - [ ] Further layout helpers, once a real screen needs them
 - [ ] More backends, only when a real use appears
-- [ ] Brawl widgets built on this crate
+- [x] Brawl widgets built on this crate. Brawl's first widgets work
 
 ## Not planned
 
