@@ -14,7 +14,7 @@ Bruiser is the independent immediate-mode terminal UI library for Jupiter Missio
 - Bruiser is part of Brawler, the modular Rust toolkit comprising Bruiser, Brawl, Rumble and Blutto.
 - Crossterm is the current low-level backend. Established low-level dependencies are permitted where justified, and must stay behind Bruiser's own types.
 - Higher-level widgets, components and themes belong in Brawl, which will depend on Bruiser later.
-- Bruiser is useful on its own. It must not require Starfield, Rumble, Ruckus, Blutto or Brawl.
+- Bruiser is useful on its own. It must not require MoonPie, Rumble, Ruckus, Blutto or Brawl.
 - Implemented now: Phase 1 core, Hello World example, and automated tests.
 - Still open: differential redraw, mouse input, cursor placement, and live resize checks.
 - Do not describe Bruiser as a finished framework, or as published on crates.io.
