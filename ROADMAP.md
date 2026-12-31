@@ -13,18 +13,23 @@ The one plan for Bruiser. A box is ticked when the thing works, or the decision 
 
 ## Verified behaviour
 
-Checked on 30 December 2026 with `rustc 1.100.1`:
+Checked on 31 December 2026 with `rustc 1.100.1`:
 
 - [x] `cargo fmt --check`
 - [x] `cargo clippy --all-targets -- -D warnings`
-- [x] `cargo test --locked`: 43 tests passed
+- [x] `cargo test --locked`: 74 tests passed
 - [x] `cargo build --locked --examples`
-- [x] Hello World in a pseudo-terminal: the three lines drew, `q` quit, and the terminal was restored
+- [x] Both examples in foot 1.29.0 on Hyprland: drawing, typing, the cursor, live resizing and quitting
+- [x] In foot, 40 frames alternating wide and narrow text left the same pixels as a full repaint
+- [x] In a pseudo-terminal: 200 equal frames sent only the first one, and the terminal was restored after a quit, an error, a panic and a caught panic
+- [x] In a pseudo-terminal: scripted mouse input painted, erased and stopped with capture off
 - [x] Declared minimum Rust version: 1.85, matching edition 2024 and `unicode-segmentation` 1.14
 - [x] Tested compiler: `rustc 1.100.1`. A compile on rustc 1.85 itself was not run, because that toolchain is not installed on this laptop
 - [x] No third-party terminal UI crate in `Cargo.toml`, `Cargo.lock`, or `cargo tree`
 
-Not verified yet: a compile on rustc 1.85 itself, every terminal emulator, mouse input, or a live resize.
+Not verified yet: a compile on rustc 1.85 itself, a hand-held mouse in `sketch`, and any terminal emulator other than foot.
+
+Known limit: terminals disagree on the width of some characters. Bruiser places the next drawn cell explicitly after each non-ASCII character, but a terminal that draws one wider than expected can still cover a neighbour that did not change.
 
 ## Phase 1: Minimal rendering core
 
@@ -41,11 +46,12 @@ Not verified yet: a compile on rustc 1.85 itself, every terminal emulator, mouse
 
 ## Phase 2: A steadier terminal
 
-- [ ] Double buffering and differential redraw
-- [ ] Mouse events
-- [ ] Cursor placement
-- [ ] Resize checks in a live terminal
-- [ ] A second example that uses keys beyond quit
+- [x] Double buffering and differential redraw
+- [x] Full repaint after a failed frame
+- [x] Cursor placement
+- [x] Resize checks in a live terminal
+- [x] A second example that uses keys beyond quit
+- [ ] Mouse events: written and tested with scripted input, waiting for a check by hand
 
 ## Later
 
