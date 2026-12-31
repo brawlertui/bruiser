@@ -31,15 +31,16 @@ cargo run --example hello
 
 Press `q` or Esc to leave. The example decides that, not the library.
 
-## Family
+## Brawler
 
 | Name | Role |
 | --- | --- |
 | **Bruiser** | TUI core (this crate) |
 | **Brawl** | Higher-level widgets, components and themes |
 | **Blutto** | CLI framework (planned) |
-| **Rumble** | Native Wayland toolkit |
-| **Ruckus** | Terminal emulator |
+| **Rumble** | Pixel graphics toolkit for Wayland |
+
+MoonPie and Ruckus are separate Jupiter Mission projects.
 
 Each library is meant to be useful on its own. No desktop or distribution is required, and no other project uses Bruiser yet.
 
