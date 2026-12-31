@@ -25,11 +25,12 @@ Checked on 31 December 2026 with `rustc 1.100.1`:
 - [x] In a pseudo-terminal: 200 equal frames sent only the first one, and the terminal was restored after a quit, an error, a panic and a caught panic
 - [x] In a pseudo-terminal: a 500 ms poll ended on time in six runs under a nonstop stream of ignored events
 - [x] In a pseudo-terminal: scripted mouse input painted, erased and stopped with capture off
+- [x] In foot, by hand: Finn checked the mouse in `sketch`
 - [x] Declared minimum Rust version: 1.85, matching edition 2024 and `unicode-segmentation` 1.14
 - [x] Tested compiler: `rustc 1.100.1`. A compile on rustc 1.85 itself was not run, because that toolchain is not installed on this laptop
 - [x] No third-party terminal UI crate in `Cargo.toml`, `Cargo.lock`, or `cargo tree`
 
-Not verified yet: a compile on rustc 1.85 itself, a hand-held mouse in `sketch`, and any terminal emulator other than foot and Ruckus.
+Not verified yet: a compile on rustc 1.85 itself, and any terminal emulator other than foot and Ruckus.
 
 Mouse input needs a terminal that reports it. Ruckus does not yet, so `sketch` works there from the keyboard only.
 
@@ -55,7 +56,7 @@ Known limit: terminals disagree on the width of some characters. Bruiser places 
 - [x] Cursor placement
 - [x] Resize checks in a live terminal
 - [x] A second example that uses keys beyond quit
-- [ ] Mouse events: written and tested with scripted input, waiting for a check by hand
+- [x] Mouse events
 
 ## Later
 
