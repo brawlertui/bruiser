@@ -10,7 +10,7 @@ The one plan for Bruiser. A box is ticked when the thing works, or the decision 
 - [x] Crossterm is the first backend. Other backends can follow when there is a real need
 - [x] Useful on its own. No MoonPie, Rumble or Ruckus requirement
 - [x] Higher-level widgets, components and themes belong in Brawl
-- [x] Part of BrawlerTUI by Jupiter Mission. The crates.io package is `brawlertui-bruiser`; the repository, the library name and `use bruiser::...` stay as they are
+- [x] Part of the core toolkit of BrawlerTUI. The crates.io package is `brawlertui-bruiser`; the repository, the library name and `use bruiser::...` stay as they are
 
 ## Verified behaviour
 
@@ -107,4 +107,4 @@ Later versions of 0.1 must stay compatible with this one. Adding a key, an event
 
 - Depending on another terminal UI framework, or matching its API for compatibility
 - Collecting operating-system data
-- Requiring any other Jupiter Mission product
+- Requiring any other BrawlerTUI project

@@ -2,7 +2,7 @@
 
 Thank you for helping with Bruiser.
 
-Bruiser is an independent terminal UI library. It is useful on its own. Combining it with other Jupiter Mission products is optional.
+Bruiser is an independent terminal UI library. It is useful on its own. Combining it with other BrawlerTUI projects is optional.
 
 ## How to contribute
 
