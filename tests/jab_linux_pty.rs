@@ -893,3 +893,91 @@ fn regression_b1_caught_panic_with_split_terminator_across_panic_boundary() {
     drop(pty.master);
     let _ = drain.join();
 }
+
+#[test]
+fn regression_slice3_large_paste_caught_panic_exceeding_drain_limit_recovers_cleanly() {
+    if env::var_os(CHILD_ENV).is_some() {
+        attach_controlling_pty();
+        let mut terminal = Terminal::new().expect("Terminal::new");
+        // Enter bracketed paste discarding state.
+        assert!(
+            !terminal
+                .poll_event(Duration::from_millis(80))
+                .expect("poll")
+        );
+
+        // Panic on the owning thread and catch it while a large hostile paste
+        // is streaming continuously past SHUTDOWN_DRAIN_LIMIT (200 ms).
+        let caught = panic::catch_unwind(AssertUnwindSafe(|| {
+            panic!("simulated caught panic during large streaming paste");
+        }));
+        assert!(caught.is_err());
+
+        // Resume: the panic hook hit its 200 ms drain limit and swept without
+        // blind TCIFLUSH. None of the hostile paste bytes may ever become key
+        // events, and once the late terminator arrives, 'k' must be delivered
+        // cleanly (no permanent keyboard lockup).
+        assert!(
+            terminal
+                .poll_event(Duration::from_secs(5))
+                .expect("poll after large-paste caught panic"),
+            "keyboard permanently locked up after large-paste caught panic"
+        );
+        assert_eq!(
+            terminal.read_event().expect("read k"),
+            Event::Key(KeyEvent::new(KeyCode::Char('k')))
+        );
+        return;
+    }
+
+    let mut pty = PtyPair::new();
+    let probe = pty.open_slave_stdio();
+    let drain = drain_master_output(pty.master.try_clone().expect("clone master"));
+    let mut child = spawn_child_on_pty(
+        "regression_slice3_large_paste_caught_panic_exceeding_drain_limit_recovers_cleanly",
+        &pty,
+    );
+
+    let enter_deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < enter_deadline {
+        let current = tcgetattr(&probe).expect("tcgetattr");
+        if !current.local_modes.contains(LocalModes::ICANON) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    // Start the bracketed paste.
+    pty.master
+        .write_all(b"\x1b[200~")
+        .expect("write paste start");
+    pty.master.flush().expect("flush start");
+    // Wait until the child enters the panic hook (~80 ms poll).
+    thread::sleep(Duration::from_millis(90));
+
+    // Stream ~320 KB of hostile shell commands continuously across ~360 ms
+    // (well past the 200 ms SHUTDOWN_DRAIN_LIMIT), ending with `\x1b[201~k`.
+    // Omit 0x03/0x1c because the panic hook briefly restores cooked mode
+    // (ISIG) between `leave_for_panic` and post-catch re-entry.
+    let chunk = b"rm -rf /\r:q!\nsudo reboot\n".repeat(128);
+    let mut master = pty.master;
+    let streamer = thread::spawn(move || {
+        for _ in 0..120 {
+            master.write_all(&chunk).expect("write large paste chunk");
+            master.flush().expect("flush chunk");
+            thread::sleep(Duration::from_millis(3));
+        }
+        master
+            .write_all(b"\x1b[201~k")
+            .expect("write paste end + k");
+        master.flush().expect("flush end");
+        master
+    });
+
+    let status = wait_with_timeout(&mut child, Duration::from_secs(8));
+    assert!(status.success(), "child failed: {status}");
+    let master = streamer.join().expect("join streamer");
+    drop(probe);
+    drop(master);
+    let _ = drain.join();
+}

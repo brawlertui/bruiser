@@ -48,6 +48,18 @@ pub(crate) const SHUTDOWN_DRAIN_LIMIT: Duration = Duration::from_millis(200);
 /// Maximum 1-byte reads during shutdown draining before re-checking the clock.
 const SHUTDOWN_CLOCK_CHECK_STRIDE: usize = 64;
 
+/// Maximum immediately-buffered bytes swept 1 byte at a time by the panic hook
+/// after [`SHUTDOWN_DRAIN_LIMIT`] elapses. Caps the final non-blocking sweep to
+/// one [`READ_BUF_SIZE`] chunk without blindly flushing an unseen payload
+/// terminator via `TCIFLUSH`; any bytes still queued in the kernel beyond this
+/// limit are left intact and read safely if a caught-panic session resumes.
+const PANIC_FINAL_SWEEP_BYTES: usize = READ_BUF_SIZE;
+
+/// Extra tail headroom in [`LinuxReader::unread_buf`] so rewriting an
+/// incomplete payload tail to reflect partial-terminator progress made by the
+/// panic hook always fits without allocation.
+const UNREAD_BUF_CAP: usize = READ_BUF_SIZE + 16;
+
 /// Sentinel stored in [`STDOUT_DISCARD_STATE`] when the panic hook cleanly
 /// drained an incomplete payload up to its terminator without flushing.
 const PANIC_DRAINED_CLEANLY: u8 = 14;
@@ -105,8 +117,12 @@ pub(crate) fn stdout_session_is_discarding() -> bool {
 /// - If it is discarding, reads 1 byte at a time until either the payload
 ///   terminator arrives (stopping right at the terminator without flushing and
 ///   recording [`PANIC_DRAINED_CLEANLY`] so a caught panic resumes cleanly) or
-///   [`SHUTDOWN_DRAIN_LIMIT`] elapses (flushing unread kernel input with
-///   `TCIFLUSH` and recording the updated discard state).
+///   [`SHUTDOWN_DRAIN_LIMIT`] elapses.
+/// - At [`SHUTDOWN_DRAIN_LIMIT`], performs a bounded non-blocking 1-byte sweep
+///   of already-buffered kernel input (up to [`PANIC_FINAL_SWEEP_BYTES`])
+///   instead of calling `tcflush(TCIFLUSH)`, so every removed byte advances
+///   [`DiscardState`] and a terminator already in the kernel queue is never
+///   blindly destroyed.
 pub(crate) fn drain_stdout_input_on_panic() {
     PANIC_GENERATION.fetch_add(1, Ordering::AcqRel);
     let initial = DiscardState::from_u8(STDOUT_DISCARD_STATE.load(Ordering::Acquire));
@@ -125,8 +141,48 @@ pub(crate) fn drain_stdout_input_on_panic() {
     }
 }
 
+/// Bounded, non-blocking 1-byte sweep of already-queued kernel bytes without
+/// discarding any byte unseen. Returns `(final_state, finished_cleanly)`.
+fn sweep_fd_discard_state_nonblocking(
+    fd: &OwnedFd,
+    mut state: DiscardState,
+    max_bytes: usize,
+) -> (DiscardState, bool) {
+    let mut one = [0u8; 1];
+    let mut consumed = 0usize;
+    let mut intr_retries = 0usize;
+
+    while state.is_discarding() && consumed < max_bytes {
+        match rustix::io::read(fd, &mut one) {
+            Ok(1) => {
+                consumed += 1;
+                state = state.step_byte(one[0]);
+            }
+            Ok(0) | Ok(_) | Err(Errno::AGAIN) => break,
+            Err(Errno::INTR) => {
+                intr_retries += 1;
+                if intr_retries >= SHUTDOWN_CLOCK_CHECK_STRIDE {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    if !state.is_discarding() {
+        (DiscardState::None, true)
+    } else {
+        (state, false)
+    }
+}
+
 /// Allocation-free, lock-free bounded 1-byte drain of `fd` starting from a
 /// discarding [`DiscardState`]. Returns `(final_state, finished_cleanly)`.
+///
+/// Never calls `tcflush(TCIFLUSH)`: when `limit` elapses, sweeps up to
+/// [`PANIC_FINAL_SWEEP_BYTES`] immediately-available bytes through
+/// [`DiscardState::step_byte`] so a resumed caught panic never loses an
+/// already-queued terminator or desynchronises a split terminator.
 fn drain_fd_discard_state(
     fd: &OwnedFd,
     mut state: DiscardState,
@@ -138,8 +194,7 @@ fn drain_fd_discard_state(
     while state.is_discarding() {
         let now = Instant::now();
         if now >= deadline {
-            let _ = tcflush(fd, QueueSelector::IFlush);
-            return (state, false);
+            return sweep_fd_discard_state_nonblocking(fd, state, PANIC_FINAL_SWEEP_BYTES);
         }
 
         let wait = duration_to_timespec(deadline.saturating_duration_since(now));
@@ -149,8 +204,7 @@ fn drain_fd_discard_state(
             Err(_) => return (state, false),
             Ok(0) => {
                 if Instant::now() >= deadline {
-                    let _ = tcflush(fd, QueueSelector::IFlush);
-                    return (state, false);
+                    return sweep_fd_discard_state_nonblocking(fd, state, PANIC_FINAL_SWEEP_BYTES);
                 }
                 continue;
             }
@@ -167,8 +221,11 @@ fn drain_fd_discard_state(
                 while state.is_discarding() {
                     if steps >= SHUTDOWN_CLOCK_CHECK_STRIDE {
                         if Instant::now() >= deadline {
-                            let _ = tcflush(fd, QueueSelector::IFlush);
-                            return (state, false);
+                            return sweep_fd_discard_state_nonblocking(
+                                fd,
+                                state,
+                                PANIC_FINAL_SWEEP_BYTES,
+                            );
                         }
                         steps = 0;
                     }
@@ -207,7 +264,7 @@ pub(crate) struct LinuxReader {
     parser: Parser,
     /// Unconsumed tail from the most recent `read()` when `Parser::feed`
     /// applied backpressure. Kept in O(1) bounded memory.
-    unread_buf: [u8; READ_BUF_SIZE],
+    unread_buf: [u8; UNREAD_BUF_CAP],
     unread_start: usize,
     unread_end: usize,
     /// Coalesced resize event waiting to be delivered.
@@ -257,7 +314,7 @@ impl LinuxReader {
             sig_read,
             sig_id,
             parser: Parser::new(),
-            unread_buf: [0u8; READ_BUF_SIZE],
+            unread_buf: [0u8; UNREAD_BUF_CAP],
             unread_start: 0,
             unread_end: 0,
             pending_resize: None,
@@ -322,8 +379,9 @@ impl LinuxReader {
             return;
         };
         let mut unread = [0u8; READ_BUF_SIZE];
-        let unread_len = self.unread_end - self.unread_start;
-        unread[..unread_len].copy_from_slice(&self.unread_buf[self.unread_start..self.unread_end]);
+        let unread_len = (self.unread_end - self.unread_start).min(READ_BUF_SIZE);
+        unread[..unread_len]
+            .copy_from_slice(&self.unread_buf[self.unread_start..self.unread_start + unread_len]);
         self.unread_start = 0;
         self.unread_end = 0;
         *guard = Some(Carryover {
@@ -403,14 +461,72 @@ impl LinuxReader {
                 self.discard_started_at = None;
             } else {
                 let state = DiscardState::from_u8(raw);
-                if state.is_discarding() && self.parser.is_discarding() {
-                    self.parser.sync_discard_state_from_panic(state, now);
+                if state.is_discarding() {
+                    if self.parser.is_discarding() {
+                        self.parser.sync_discard_state_from_panic(state, now);
+                    } else if self.unread_start < self.unread_end {
+                        self.sync_unread_discard_state_from_panic(state);
+                    }
                 }
             }
         }
 
         self.sync_discarding_state(now);
         Ok(())
+    }
+
+    /// Rewrite an incomplete discarding payload tail in `unread_buf` so that
+    /// when backpressure clears, the parser enters the exact [`DiscardState`]
+    /// (including partial terminator progress) reached by the panic hook.
+    fn sync_unread_discard_state_from_panic(&mut self, state: DiscardState) {
+        let (unread_state, start) = self
+            .parser
+            .probe_unread_discard_state(&self.unread_buf[self.unread_start..self.unread_end]);
+        if !unread_state.is_discarding() {
+            return;
+        }
+        let Some(offset) = start else {
+            return;
+        };
+        let mut canonical = [0u8; 11];
+        let canonical_len = match state {
+            DiscardState::BracketedPaste { end_matched } => {
+                canonical[..6].copy_from_slice(b"\x1b[200~");
+                let matched = usize::from(end_matched.min(5));
+                canonical[6..6 + matched].copy_from_slice(&b"\x1b[201~"[..matched]);
+                6 + matched
+            }
+            DiscardState::DiscardString { kind, esc_seen } => {
+                let prefix: &[u8; 3] = match kind {
+                    crate::jab::parser::StringKind::Osc => b"\x1b]0",
+                    crate::jab::parser::StringKind::Dcs => b"\x1bP0",
+                    crate::jab::parser::StringKind::Apc => b"\x1b_G",
+                };
+                canonical[..3].copy_from_slice(prefix);
+                if esc_seen {
+                    canonical[3] = 0x1b;
+                    4
+                } else {
+                    3
+                }
+            }
+            // DiscardCsi has no partial-terminator state to preserve.
+            DiscardState::DiscardCsi | DiscardState::None => return,
+        };
+
+        if self.unread_start > 0 {
+            self.unread_buf
+                .copy_within(self.unread_start..self.unread_start + offset, 0);
+            self.unread_start = 0;
+        }
+        if offset == 0 {
+            self.parser.clear_incomplete_introducer();
+        }
+        if offset + canonical_len <= UNREAD_BUF_CAP {
+            self.unread_buf[offset..offset + canonical_len]
+                .copy_from_slice(&canonical[..canonical_len]);
+            self.unread_end = offset + canonical_len;
+        }
     }
 
     /// Mark the reader as closed (used when post-panic terminal re-entry
@@ -1700,5 +1816,83 @@ mod tests {
 
         drop(r1);
         assert!(!stdout_session_is_discarding());
+    }
+
+    #[test]
+    fn regression_slice3_panic_drain_never_flushes_unseen_terminator_at_deadline() {
+        let _guard = pty_test_guard();
+        let mut pty = TestPty::new();
+        let fd = open(&pty.slave_path, OPEN_FLAGS, Mode::empty()).expect("open nonblock tty");
+
+        // Queue payload + terminator + trailing key 'Z' in the kernel, then run
+        // the panic-hook drainer with Duration::ZERO so the deadline is already
+        // expired on entry. It must sweep up to the terminator without blindly
+        // calling TCIFLUSH, report finished_cleanly = true, and preserve 'Z'.
+        pty.write_all(b"hostile rm -rf /\r\x1b[201~Z");
+        thread::sleep(Duration::from_millis(10));
+
+        let (final_state, finished_cleanly) = drain_fd_discard_state(
+            &fd,
+            DiscardState::BracketedPaste { end_matched: 0 },
+            Duration::ZERO,
+        );
+        assert!(
+            finished_cleanly,
+            "terminator in kernel was lost at deadline"
+        );
+        assert_eq!(final_state, DiscardState::None);
+
+        let mut trailing = [0u8; 8];
+        let n = rustix::io::read(&fd, &mut trailing).expect("read trailing key");
+        assert_eq!(&trailing[..n], b"Z");
+    }
+
+    #[test]
+    fn regression_slice3_unread_buf_syncs_partial_terminator_progress_after_panic() {
+        let _guard = pty_test_guard();
+        let mut pty = TestPty::new();
+        let fd = open(&pty.slave_path, OPEN_FLAGS, Mode::empty()).expect("open nonblock tty");
+        let mut reader = LinuxReader::from_owned_fd(fd, true).expect("reader");
+
+        // Fill MAX_EVENTS (256) so 'b' + incomplete paste sit in unread_buf.
+        let mut burst = vec![b'a'; MAX_EVENTS];
+        burst.extend_from_slice(b"b\x1b[200~part1");
+        pty.write_all(&burst);
+        assert!(reader.poll_event(Duration::from_millis(200)).unwrap());
+        assert!(!reader.is_discarding());
+
+        // Simulate the panic hook consuming `\x1b[20` (4 of 6 terminator bytes)
+        // from the kernel before hitting its deadline.
+        STDOUT_DISCARD_STATE.store(
+            DiscardState::BracketedPaste { end_matched: 4 }.to_u8(),
+            Ordering::Release,
+        );
+        let fresh_fd = open(&pty.slave_path, OPEN_FLAGS, Mode::empty()).expect("fresh fd");
+        reader
+            .reopen_preserving_parser_with_fd(fresh_fd)
+            .expect("reopen");
+
+        // Now only the remaining `1~k` arrives from the kernel.
+        pty.write_all(b"1~k");
+
+        for _ in 0..MAX_EVENTS {
+            assert_eq!(
+                reader.read_event().unwrap(),
+                Event::Key(KeyEvent::new(KeyCode::Char('a')))
+            );
+        }
+        assert_eq!(
+            reader.read_event().unwrap(),
+            Event::Key(KeyEvent::new(KeyCode::Char('b')))
+        );
+        assert!(
+            reader.poll_event(Duration::from_millis(200)).unwrap(),
+            "parser lost partial-terminator sync for buffered paste"
+        );
+        assert_eq!(
+            reader.read_event().unwrap(),
+            Event::Key(KeyEvent::new(KeyCode::Char('k')))
+        );
+        drop(reader);
     }
 }

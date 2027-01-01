@@ -101,8 +101,49 @@ About 120 public items, mostly fields and enum variants with plain names, have n
 
 Later versions of 0.1 must stay compatible with this one. Adding a key, an event or a style field would break that, because applications can match and build those types directly, so such a change means 0.2.0.
 
+## Release 0.1.1 (release candidate)
+
+Replaces Crossterm's input reader on Linux with **Jab**, Bruiser's own internal non-blocking Linux input reader and incremental bounded parser behind `CrosstermBackend`.
+
+### Release notes
+
+- **Internal Linux input reader (`jab`):** Bruiser now reads terminal input on Linux through its own non-blocking descriptor reader and incremental bounded parser behind `CrosstermBackend`, without altering `stdin` or `stdout` file flags.
+- **Fixes 100% CPU spin on terminal hang-up when `SIGHUP` is ignored:** When a terminal window closes mid-session and the application ignores `SIGHUP`, Bruiser now detects EOF/hang-up and exits cleanly instead of spinning at 100% CPU. (When `SIGHUP` is not ignored, 0.1.0 also exits via `SIGHUP`.)
+- **Bounded, panic-safe payload handling:** Bruiser never enables bracketed paste mode itself, so ordinary pastes still arrive as normal typing, just as in 0.1.0. If bracketed paste sequences (`\x1b[200~`…`\x1b[201~`) or unsupported OSC/DCS/APC/oversized CSI payloads are emitted anyway, Jab absorbs them in bounded memory and never turns discarded payloads into keyboard commands after a timeout. Normal `leave()` and panic-hook draining clean up in-flight payloads while still in raw mode; the blind `TCIFLUSH` lockup is fixed, and multi-megabyte pastes with no gap recover cleanly after a caught panic.
+- **Confirmed performance improvements (Linux PTY benchmark in `benchmarks/input_bench/`):**
+  - Plain ASCII key throughput is roughly 2.5–3x faster than Crossterm 0.29 (~26–33M vs ~7–13M keys/s).
+  - Unpaced 20 KB bursts drain cleanly in Jab (~19–33M keys/s), whereas Crossterm 0.29 stalls and times out after 5 s.
+  - Single-key latency (~7–8 µs p50 for both, with Crossterm often slightly ahead), idle CPU (0.00 ms for both at 10 ms tick resolution), and peak memory (`VmHWM` ~2.8 MiB for both) showed no confirmed improvement and are not claimed.
+- **No public API changes:** Drop-in 0.1.x compatible with Brawl, Binki Scanner, and Playground. Minimum supported Rust version remains 1.85.
+
+### Known limitations
+
+- **Caught-panic canonical-mode gap lockup (narrow):** After a caught panic, the terminal sits in ordinary canonical (line) mode until the application's next Bruiser call re-enters raw mode. If more than ~4 KiB of bracketed paste with no line breaks arrives during that gap, Linux discards the excess bytes including the end marker (`\x1b[201~`), leaving the resumed parser ignoring typing and `Ctrl+C` until another bracketed paste closes it. With no gap, 5 MB pastes recovered every time. Recorded as a future Jab improvement.
+- **Linux non-controlling TTY permission limitation (B2):** When `stdin` is a TTY that is not the process's controlling terminal (so `/dev/tty` cannot be used) and the effective UID lacks read permission to reopen that PTY inode via `/proc/self/fd/0` or `/dev/pts/<minor>`, Jab returns an explicit `io::Error` (`PermissionDenied` or `NotFound`) rather than falling back to blocking `stdin` or mutating `O_NONBLOCK` on fd 0.
+- **Late uncaught-panic payloads:** Bounded panic draining reduces but cannot eliminate late paste bytes reaching the shell if a paste continues streaming past 200 ms after an uncaught panic, or on `SIGKILL`.
+- **Tested platforms:** Only Linux (`x86_64` Arch Linux) was tested for 0.1.1. Windows and macOS builds were not checked for 0.1.1; non-Linux platforms continue to use Crossterm's input reader and remain unverified at runtime.
+
+### Verification status
+
+Simulated PTY testing and automated checks (completed on Rust 1.85.0 and Rust 1.100.1 on Linux):
+
+- [x] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, examples, and docs (`-D warnings`)
+- [x] Full test suite (179/179 tests) in debug and release builds, both with a controlling PTY and headless, plus 25/25 Linux PTY integration tests
+- [x] Headless **simulated PTY** runs of `sketch` and `hello` with `TERM` set to `foot`, `xterm-256color`, and `tmux-256color` (one Linux PTY with three `TERM` values; not live terminal verification)
+- [x] Downstream compatibility verified locally against Brawl (34 tests), Binki Scanner (121 tests, 3 ignored), and Playground (20 tests)
+- [x] Independent Claude review accepted
+
+Real terminal verification (pending):
+
+- [ ] Hands-on verification by Finn in **foot** (`sketch` interactive input/mouse/resize/restore and `hello` window closure with `SIGHUP` ignored)
+- [ ] Hands-on verification by Finn in **Ruckus** (`sketch` interactive input/mouse/resize/restore and `hello` window closure with `SIGHUP` ignored)
+- [ ] **tmux**: not installed on this machine; remains unverified unless installed and tested
+- [ ] Finn's explicit approval before pushing, merging, tagging, or publishing `0.1.1`
+
 ## Later
 
+- [ ] Jab: resolve the remaining caught-panic canonical-mode gap lockup (when >4 KiB of newline-free bracketed paste arrives between panic restoration and the next Bruiser call)
+- [ ] Jab: extract Jab into a standalone `brawlertui-jab` crate once its internal API settles (future roadmap milestone, not part of 0.1.1)
 - [ ] Further layout helpers, once a real screen needs them
 - [ ] More backends, only when a real use appears
 - [x] Brawl widgets built on this crate. Brawl's first widgets work

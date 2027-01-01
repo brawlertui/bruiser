@@ -93,32 +93,49 @@
 //!      with `tcflush(TCIFLUSH)`).
 //!    - In the panic hook, `drain_stdout_input_on_panic()` reads the live
 //!      stdout session's lock-free `AtomicU8` discard state (`DiscardState`),
-//!      reopens the terminal without heap allocations or locks, and runs the
-//!      same bounded 1-byte drain in raw mode. If the terminator arrives within
-//!      the limit, it stops cleanly without flushing and records
-//!      `PANIC_DRAINED_CLEANLY` so a caught panic's `reopen_preserving_parser`
-//!      exits discarding cleanly (never permanently stuck). If the limit
-//!      elapses first, it flushes unread kernel input and records any partial
-//!      terminator progress so a resumed parser stays synchronised.
+//!      reopens the terminal without heap allocations or locks, and runs a
+//!      bounded 1-byte drain in raw mode. If the terminator arrives within
+//!      `SHUTDOWN_DRAIN_LIMIT`, it stops cleanly right at the terminator
+//!      without flushing and records `PANIC_DRAINED_CLEANLY` so a caught
+//!      panic's `reopen_preserving_parser` exits discarding cleanly. If the
+//!      limit elapses first, instead of blindly calling `tcflush(TCIFLUSH)`
+//!      (which could destroy an already-queued terminator and lock up a
+//!      resumed caught-panic session), it performs a bounded non-blocking
+//!      1-byte sweep of already-queued kernel bytes (`PANIC_FINAL_SWEEP_BYTES`)
+//!      through `DiscardState::step_byte`, recording exact partial-terminator
+//!      progress so a resumed parser (including payloads buffered in
+//!      `unread_buf`) stays synchronised as long as the kernel does not drop
+//!      the terminator while the terminal is back in canonical mode, without
+//!      ever allowing a timeout to turn discarded payloads into keyboard
+//!      commands.
 //!    - `reopen_preserving_parser` also drains the previous `SIGWINCH` pipe
 //!      and preserves pending resize notifications across caught panics.
 //!
-//!    **Remaining limitations:** bounded draining reduces but cannot eliminate
-//!    the risk of late payloads reaching the shell after `SHUTDOWN_DRAIN_LIMIT`
-//!    elapses, or if the process is killed with `SIGKILL` or exits without
-//!    running `leave()` or the panic hook.
+//!    **Remaining limitations:**
+//!    - Bounded draining reduces but cannot eliminate the risk of late payloads
+//!      reaching the shell after an uncaught panic when a paste continues
+//!      streaming past `SHUTDOWN_DRAIN_LIMIT`, or if the process is killed with
+//!      `SIGKILL` or exits without running `leave()` or the panic hook.
+//!    - **Caught-panic canonical-mode gap lockup:** After a caught panic, the
+//!      panic hook restores the terminal to ordinary canonical (line) mode
+//!      until the application's next Bruiser call re-enters raw mode. If more
+//!      than ~4 KiB of bracketed paste with no line breaks arrives during that
+//!      gap, Linux's `N_TTY` canonical buffer discards the excess bytes
+//!      including the end marker (`\x1b[201~`), leaving the resumed parser in
+//!      discarding mode (ignoring typing and `Ctrl+C` until another bracketed
+//!      paste closes it). With no gap, multi-megabyte pastes recover cleanly.
 //!
-//! # Mandatory Slice 3 acceptance requirements
+//! # Future roadmap milestones (not part of Bruiser 0.1.1)
 //!
-//! - **Large-paste caught-panic recovery:** If a caught panic occurs during a
-//!   large or slow paste (or other discarded payload) whose remainder does not
-//!   finish within `SHUTDOWN_DRAIN_LIMIT`, the panic hook falls back to
-//!   `tcflush(TCIFLUSH)` while leaving the session in a discarding state. If
-//!   the payload terminator was already buffered in the kernel queue and
-//!   flushed away by `TCIFLUSH`, the resumed parser remains in discarding mode
-//!   with no terminator left to close it. Resolving this recovery defect is a
-//!   mandatory Slice 3 acceptance requirement. It must **not** be solved by
-//!   allowing discarded payloads to become keyboard commands after a timeout.
+//! - **Caught-panic canonical-mode gap recovery:** Address the remaining
+//!   narrow keyboard lockup when >4 KiB of newline-free bracketed paste arrives
+//!   while the terminal is in canonical mode between a caught panic and the
+//!   application's next Bruiser call.
+//! - **Standalone extraction (`brawlertui-jab`):** Jab is kept internally
+//!   modular and free of rendering, buffer, or backend dependencies so it can
+//!   be extracted into a standalone `brawlertui-jab` crate in a future release
+//!   once its internal API settles. That extraction is a roadmap milestone
+//!   only and is not part of Bruiser 0.1.1.
 
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
