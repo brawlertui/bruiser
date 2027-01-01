@@ -1,0 +1,9 @@
+[package]
+name = "bruiser-input-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+bruiser = { package = "brawlertui-bruiser", path = "../.." }
+rustix = { version = "1", features = ["fs", "pty", "process", "termios"] }

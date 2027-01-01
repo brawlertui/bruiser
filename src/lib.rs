@@ -38,6 +38,9 @@ mod buffer;
 mod cell;
 mod crossterm;
 mod event;
+// Jab provides Bruiser's input reader on Linux; unused on other platforms.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod jab;
 mod layout;
 mod style;
 mod terminal;
