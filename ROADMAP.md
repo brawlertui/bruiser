@@ -133,17 +133,17 @@ Simulated PTY testing and automated checks (completed on Rust 1.85.0 and Rust 1.
 - [x] Downstream compatibility verified locally against Brawl (34 tests), Binki Scanner (121 tests, 3 ignored), and Playground (20 tests)
 - [x] Independent Claude review accepted
 
-Real terminal verification (pending):
+Real terminal verification:
 
-- [ ] Hands-on verification by Finn in **foot** (`sketch` interactive input/mouse/resize/restore and `hello` window closure with `SIGHUP` ignored)
-- [ ] Hands-on verification by Finn in **Ruckus** (`sketch` interactive input/mouse/resize/restore and `hello` window closure with `SIGHUP` ignored)
+- [x] Hands-on verification by Finn in **foot** on 1 January 2027 (`sketch` interactive input/Alt/Unicode/mouse/resize/restore and `hello` window closure with `SIGHUP` ignored)
+- [x] Hands-on verification by Finn in **Ruckus** on 1 January 2027 (`sketch` interactive input/Alt/Unicode/mouse/resize/restore and `hello` window closure with `SIGHUP` ignored)
 - [ ] **tmux**: not installed on this machine; remains unverified unless installed and tested
-- [ ] Finn's explicit approval before pushing, merging, tagging, or publishing `0.1.1`
+- [ ] Finn's explicit approval before merging, tagging, or publishing `0.1.1`
 
 ## Later
 
 - [ ] Jab: resolve the remaining caught-panic canonical-mode gap lockup (when >4 KiB of newline-free bracketed paste arrives between panic restoration and the next Bruiser call)
-- [ ] Jab: extract Jab into a standalone `brawlertui-jab` crate once its internal API settles (future roadmap milestone, not part of 0.1.1)
+- [ ] Jab: extract Jab into its own repository and standalone `brawlertui-jab` crate once its internal API settles (future roadmap milestone, not part of 0.1.1)
 - [ ] Further layout helpers, once a real screen needs them
 - [ ] More backends, only when a real use appears
 - [x] Brawl widgets built on this crate. Brawl's first widgets work
