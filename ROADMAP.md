@@ -101,9 +101,9 @@ About 120 public items, mostly fields and enum variants with plain names, have n
 
 Later versions of 0.1 must stay compatible with this one. Adding a key, an event or a style field would break that, because applications can match and build those types directly, so such a change means 0.2.0.
 
-## Release 0.1.1 (release candidate)
+## Release 0.1.1
 
-Replaces Crossterm's input reader on Linux with **Jab**, Bruiser's own internal non-blocking Linux input reader and incremental bounded parser behind `CrosstermBackend`.
+[Published on crates.io](https://crates.io/crates/brawlertui-bruiser/0.1.1) as `brawlertui-bruiser` on 1 January 2027. Replaces Crossterm's input reader on Linux with **Jab**, Bruiser's own internal non-blocking Linux input reader and incremental bounded parser behind `CrosstermBackend`.
 
 ### Release notes
 
@@ -133,12 +133,16 @@ Simulated PTY testing and automated checks (completed on Rust 1.85.0 and Rust 1.
 - [x] Downstream compatibility verified locally against Brawl (34 tests), Binki Scanner (121 tests, 3 ignored), and Playground (20 tests)
 - [x] Independent Claude review accepted
 
-Real terminal verification:
+Real terminal verification and publication:
 
 - [x] Hands-on verification by Finn in **foot** on 1 January 2027 (`sketch` interactive input/Alt/Unicode/mouse/resize/restore and `hello` window closure with `SIGHUP` ignored)
 - [x] Hands-on verification by Finn in **Ruckus** on 1 January 2027 (`sketch` interactive input/Alt/Unicode/mouse/resize/restore and `hello` window closure with `SIGHUP` ignored)
 - [ ] **tmux**: not installed on this machine; remains unverified unless installed and tested
-- [ ] Finn's explicit approval before merging, tagging, or publishing `0.1.1`
+- [x] Finn's approval, then `cargo publish` from commit `d0a834ad275f9b88cb09e62c7260b18b4fa231bd` ([PR #14](https://github.com/brawlertui/bruiser/pull/14))
+- [x] Annotated tag `v0.1.1` on that commit
+- [x] The published package matches the commit. Its SHA-256 checksum is `68ac4c8b3d44e663986ddd6ec7074c80d1cb30b175e4eb03dcec07d5a210fc79` (owner: `sfinneganx`)
+- [x] A fresh consumer project builds and passes its tests with the published package (`=0.1.1`) on Rust 1.85.0 and 1.100.1
+- [x] The [API documentation](https://docs.rs/brawlertui-bruiser/0.1.1/bruiser/) is live on docs.rs
 
 ## Later
 
