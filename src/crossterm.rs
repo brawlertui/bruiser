@@ -1,11 +1,15 @@
 use std::io::{self, Write};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(not(target_os = "linux"), test))]
+use std::time::Instant;
 
 use crossterm::cursor::{Hide, MoveTo, Show};
+#[cfg(any(not(target_os = "linux"), test))]
 use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event as CrosstermEvent,
-    KeyCode as CrosstermKey, KeyEventKind, MouseEventKind as CrosstermMouse,
+    self, Event as CrosstermEvent, KeyCode as CrosstermKey, KeyEventKind,
+    MouseEventKind as CrosstermMouse,
 };
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use crossterm::style::{
     Attribute, Color as CrosstermColor, Print, SetAttribute, SetBackgroundColor, SetForegroundColor,
 };
@@ -13,8 +17,13 @@ use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlt
 use crossterm::{execute, queue};
 
 use crate::backend::{Backend, Run};
-use crate::event::{
-    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+use crate::event::Event;
+#[cfg(any(not(target_os = "linux"), test))]
+use crate::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+#[cfg(target_os = "linux")]
+use crate::jab::linux::{
+    LinuxReader, SHUTDOWN_DRAIN_LIMIT, closed_error, drain_stdout_input_on_panic,
+    is_closure_io_error, is_stdin_hung_up, normalise_closure_error,
 };
 use crate::style::{Color, Style};
 
@@ -24,6 +33,10 @@ pub struct CrosstermBackend<W: Write> {
     restore_on_panic: bool,
     /// Found by `poll_event`, waiting for `read_event`.
     pending: Option<Event>,
+    /// Jab's independent non-blocking Linux input reader (boxed to keep
+    /// `CrosstermBackend` small on the stack).
+    #[cfg(target_os = "linux")]
+    reader: Option<Box<LinuxReader>>,
 }
 
 impl CrosstermBackend<io::Stdout> {
@@ -33,7 +46,18 @@ impl CrosstermBackend<io::Stdout> {
             writer: io::stdout(),
             restore_on_panic: true,
             pending: None,
+            #[cfg(target_os = "linux")]
+            reader: None,
         }
+    }
+
+    /// Restore the terminal from the panic hook. On Linux, performs a bounded,
+    /// allocation-free, lock-free drain while still in raw mode if the live
+    /// stdout session panicked mid-payload.
+    pub(crate) fn leave_for_panic(&mut self) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        drain_stdout_input_on_panic();
+        self.leave()
     }
 }
 
@@ -46,7 +70,17 @@ impl<W: Write> CrosstermBackend<W> {
             writer,
             restore_on_panic: false,
             pending: None,
+            #[cfg(target_os = "linux")]
+            reader: None,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn ensure_reader(&mut self) -> io::Result<&mut LinuxReader> {
+        if self.reader.is_none() {
+            self.reader = Some(Box::new(LinuxReader::open(self.restore_on_panic)?));
+        }
+        Ok(self.reader.as_deref_mut().expect("reader was just opened"))
     }
 }
 
@@ -117,8 +151,53 @@ impl<W: Write> Backend for CrosstermBackend<W> {
     }
 
     fn enter(&mut self) -> io::Result<()> {
-        terminal::enable_raw_mode()?;
+        #[cfg(target_os = "linux")]
+        let resuming = self.reader.is_some();
+
+        if let Err(error) = terminal::enable_raw_mode() {
+            #[cfg(target_os = "linux")]
+            if resuming && (is_closure_io_error(&error) || is_stdin_hung_up()) {
+                if let Some(reader) = self.reader.as_deref_mut() {
+                    reader.mark_closed();
+                }
+                return Err(closed_error());
+            }
+            return Err(error);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let reader_result = if let Some(reader) = self.reader.as_deref_mut() {
+                // Re-entering after a caught panic: replace the descriptor
+                // while keeping the parser's discarding state and resize
+                // notifications intact.
+                reader.reopen_preserving_parser()
+            } else {
+                LinuxReader::open(self.restore_on_panic).map(|reader| {
+                    self.reader = Some(Box::new(reader));
+                })
+            };
+            if let Err(error) = reader_result {
+                let _ = terminal::disable_raw_mode();
+                return Err(if resuming {
+                    if is_stdin_hung_up() {
+                        closed_error()
+                    } else {
+                        normalise_closure_error(error)
+                    }
+                } else {
+                    error
+                });
+            }
+        }
         if let Err(error) = execute!(self.writer, EnterAlternateScreen, Hide) {
+            #[cfg(target_os = "linux")]
+            if resuming && (is_closure_io_error(&error) || is_stdin_hung_up()) {
+                if let Some(reader) = self.reader.as_deref_mut() {
+                    reader.mark_closed();
+                }
+                let _ = terminal::disable_raw_mode();
+                return Err(closed_error());
+            }
             let _ = self.leave();
             return Err(error);
         }
@@ -126,6 +205,13 @@ impl<W: Write> Backend for CrosstermBackend<W> {
     }
 
     fn leave(&mut self) -> io::Result<()> {
+        // On Linux, drain any incomplete paste/string while still in raw mode,
+        // save safe unread input for in-process session carryover, then drop
+        // the reader to close the descriptor and unregister SIGWINCH.
+        #[cfg(target_os = "linux")]
+        if let Some(reader) = self.reader.take() {
+            reader.finish_session(SHUTDOWN_DRAIN_LIMIT);
+        }
         // Try every step, even when an earlier one fails. Mouse capture is
         // always switched off, because the panic hook cannot know if it was on.
         let mouse = execute!(self.writer, DisableMouseCapture);
@@ -144,16 +230,29 @@ impl<W: Write> Backend for CrosstermBackend<W> {
     }
 
     fn poll_event(&mut self, timeout: Duration) -> io::Result<bool> {
-        if self.pending.is_none() {
-            self.pending = wait_for_event(timeout, event::poll, event::read)?;
+        if self.pending.is_some() {
+            return Ok(true);
         }
-        Ok(self.pending.is_some())
+        #[cfg(target_os = "linux")]
+        {
+            self.ensure_reader()?.poll_event(timeout)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.pending = wait_for_event(timeout, event::poll, event::read)?;
+            Ok(self.pending.is_some())
+        }
     }
 
     fn read_event(&mut self) -> io::Result<Event> {
         if let Some(event) = self.pending.take() {
             return Ok(event);
         }
+        #[cfg(target_os = "linux")]
+        {
+            self.ensure_reader()?.read_event()
+        }
+        #[cfg(not(target_os = "linux"))]
         loop {
             if let Some(event) = map_event(event::read()?) {
                 return Ok(event);
@@ -167,6 +266,7 @@ impl<W: Write> Backend for CrosstermBackend<W> {
 /// Skipped events do not extend the wait. Once `timeout` has passed, one more
 /// skipped event ends it, even if others are queued. They stay queued for the
 /// next call.
+#[cfg(any(not(target_os = "linux"), test))]
 fn wait_for_event(
     timeout: Duration,
     mut poll: impl FnMut(Duration) -> io::Result<bool>,
@@ -184,6 +284,7 @@ fn wait_for_event(
     Ok(None)
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
 fn map_event(event: CrosstermEvent) -> Option<Event> {
     match event {
         CrosstermEvent::Key(key) if key.kind != KeyEventKind::Release => {
@@ -203,6 +304,7 @@ fn map_event(event: CrosstermEvent) -> Option<Event> {
     }
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
 fn map_modifiers(modifiers: event::KeyModifiers) -> KeyModifiers {
     KeyModifiers {
         shift: modifiers.contains(event::KeyModifiers::SHIFT),
@@ -211,6 +313,7 @@ fn map_modifiers(modifiers: event::KeyModifiers) -> KeyModifiers {
     }
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
 fn map_mouse(kind: CrosstermMouse) -> MouseEventKind {
     match kind {
         CrosstermMouse::Down(button) => MouseEventKind::Press(map_button(button)),
@@ -224,6 +327,7 @@ fn map_mouse(kind: CrosstermMouse) -> MouseEventKind {
     }
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
 fn map_button(button: event::MouseButton) -> MouseButton {
     match button {
         event::MouseButton::Left => MouseButton::Left,
@@ -276,6 +380,7 @@ fn map_color(color: Color) -> CrosstermColor {
     }
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
 fn map_key(code: CrosstermKey) -> Option<KeyCode> {
     Some(match code {
         CrosstermKey::Char(c) => KeyCode::Char(c),
@@ -319,6 +424,15 @@ mod tests {
     fn only_stdout_restores_on_panic() {
         assert!(CrosstermBackend::stdout().restores_on_panic());
         assert!(!CrosstermBackend::new(Vec::new()).restores_on_panic());
+    }
+
+    #[test]
+    fn crossterm_backend_stays_small_on_the_stack() {
+        assert!(
+            std::mem::size_of::<CrosstermBackend<io::Stdout>>() <= 256,
+            "CrosstermBackend<Stdout> is {} bytes (LinuxReader should be boxed)",
+            std::mem::size_of::<CrosstermBackend<io::Stdout>>()
+        );
     }
 
     fn drawn(old: &Buffer, new: &Buffer) -> String {

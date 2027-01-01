@@ -528,4 +528,100 @@ mod adversarial {
             assert!(now.elapsed() < Duration::from_secs(20));
         }
     }
+
+    // ---- Independent JAB-4 verification (TARS) -------------------------
+
+    #[test]
+    fn oversized_csi_stall_reports_error_and_keeps_discarding() {
+        let mut parser = Parser::new();
+        let mut now = Instant::now();
+        parser.feed(b"\x1b[", now);
+        assert!(!parser.is_discarding());
+        let long = [b'1'; MAX_SEQUENCE_BYTES + 1];
+        parser.feed(&long, now);
+        assert!(parser.is_discarding());
+
+        for _ in 0..2 {
+            let deadline = now + DISCARD_STALL_TIMEOUT;
+            assert_eq!(parser.next_deadline(), Some(deadline));
+            parser.flush_expired(deadline);
+            assert_eq!(parser.take_error(), Some(InputError::UnterminatedSequence));
+            assert_eq!(parser.next_deadline(), None);
+            assert!(parser.is_discarding());
+            now = deadline + Duration::from_secs(10);
+            parser.feed(b"2;3", now);
+            assert!(!parser.has_events());
+        }
+
+        // Final byte ends DiscardCsi cleanly; subsequent key arrives normally.
+        parser.feed(b"Ak", now);
+        assert!(!parser.is_discarding());
+        assert_eq!(parser.pop(), Some(ch('k')));
+        assert_eq!(parser.pop(), None);
+    }
+
+    #[test]
+    fn discard_string_stall_mid_st_preserves_esc_seen() {
+        let mut parser = Parser::new();
+        let now = Instant::now();
+        parser.feed(b"\x1b]0;payload\x1b", now);
+        assert!(parser.is_discarding());
+
+        let later = now + DISCARD_STALL_TIMEOUT;
+        parser.flush_expired(later);
+        assert_eq!(parser.take_error(), Some(InputError::UnterminatedSequence));
+        assert!(parser.is_discarding());
+
+        // `\` must still complete ST rather than leaking as typing.
+        parser.feed(b"\\k", later);
+        assert!(!parser.is_discarding());
+        assert_eq!(parser.pop(), Some(ch('k')));
+        assert_eq!(parser.pop(), None);
+    }
+
+    #[test]
+    fn bracketed_paste_stall_mid_terminator_preserves_match_progress() {
+        let mut parser = Parser::new();
+        let now = Instant::now();
+        parser.feed(b"\x1b[200~data\x1b[201", now);
+        assert!(parser.is_discarding());
+
+        let later = now + DISCARD_STALL_TIMEOUT;
+        parser.flush_expired(later);
+        assert_eq!(parser.take_error(), Some(InputError::UnterminatedPaste));
+        assert!(parser.is_discarding());
+
+        // `~` completes the end marker cleanly without leaking `~`.
+        parser.feed(b"~k", later);
+        assert!(!parser.is_discarding());
+        assert_eq!(parser.pop(), Some(ch('k')));
+        assert_eq!(parser.pop(), None);
+    }
+
+    #[test]
+    fn is_discarding_matches_only_payload_discard_states() {
+        let mut parser = Parser::new();
+        let now = Instant::now();
+        assert!(!parser.is_discarding());
+
+        parser.feed(b"\x1b", now);
+        assert!(!parser.is_discarding());
+        parser.feed(b"]", now);
+        assert!(!parser.is_discarding()); // MaybeString
+        parser.feed(b"0", now);
+        assert!(parser.is_discarding()); // DiscardString (OSC)
+        parser.feed(b"\x07", now);
+        assert!(!parser.is_discarding());
+
+        parser.feed(b"\x1b[1;5", now);
+        assert!(!parser.is_discarding()); // normal CSI
+        parser.feed(b"A", now);
+        assert!(!parser.is_discarding());
+        let _ = parser.pop();
+
+        parser.feed(b"\x1b[200~", now);
+        assert!(parser.is_discarding()); // BracketedPaste
+        parser.feed(b"\x1b[201~", now);
+        assert!(!parser.is_discarding());
+    }
 }

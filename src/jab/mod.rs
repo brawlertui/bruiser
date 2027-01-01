@@ -7,151 +7,119 @@
 //! # Status
 //!
 //! - **Slice 1 (implemented):** pure, incremental, bounded parser in [`parser`].
-//!   Nothing in Bruiser uses it yet; Crossterm still reads all input.
-//! - **Slice 2 (proposed design only — not yet implemented):** Linux
-//!   non-blocking descriptor reader and signal/poll integration.
+//! - **Slice 2 (implemented):** Linux non-blocking descriptor reader,
+//!   `SIGWINCH` self-pipe integration, bounded shutdown draining, in-process
+//!   unread carryover, and lock-free, allocation-free panic-hook draining in
+//!   [`linux`], wired into Bruiser's Linux [`crate::CrosstermBackend`]. Other
+//!   platforms still use Crossterm's reader.
 //!
-//! # Verification still owed
-//!
-//! The final JAB-4 correction (recognised payloads never time out into typing,
-//! and [`parser::InputError`]) was written by Claude, which also wrote its
-//! regression tests and carried out its final verification. That is not an
-//! independent check. Someone other than its author must verify it during later
-//! acceptance testing, before Jab replaces Crossterm's reader.
-//!
-//! # Proposed Slice 2 descriptor design (not yet implemented)
+//! # Slice 2 design (implemented)
 //!
 //! To keep `stdin` and `stdout` blocking while polling terminal input without
-//! risking `O_NONBLOCK` side effects on shared file descriptions, Slice 2 will
-//! reopen the terminal input device into an independent file description:
+//! risking `O_NONBLOCK` side effects on shared file descriptions, [`linux`]
+//! reopens the terminal input device into an independent file description:
 //!
 //! 1. **Always pass `O_NOCTTY`:**
 //!    Every `open()` uses `O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY`.
 //!    Omitting `O_NOCTTY` can accidentally make the reopened terminal the
 //!    process's controlling terminal, altering `SIGHUP` and `SIGINT` delivery.
 //!
-//! 2. **Procfs-independent opening order:**
-//!    Do not depend solely on `/proc/self/fd/0`, `/dev/stdin`, `/dev/fd/0`, or
-//!    `ttyname` (which reads `/proc`), because those fail without procfs and
-//!    path-based reopens can also fail with `EACCES` after `su`:
-//!
+//! 2. **Procfs-independent opening order (allocation-free):**
 //!    - If `stdin` is a TTY (`isatty(0)`) and `tcgetsid(0) == getsid(0)`:
 //!      open `/dev/tty` directly.
 //!    - If `stdin` is a different TTY (not the controlling terminal):
-//!      try `/proc/self/fd/0`, then fall back to `/dev/pts/<minor>` derived
-//!      from `fstat(0)`'s `st_rdev` minor number on Linux `devpts`.
+//!      try `/proc/self/fd/0`, then (for Unix98 PTY majors `136..=143`) fall
+//!      back to `/dev/pts/<minor>` formatted into a stack buffer.
 //!    - If `stdin` is not a TTY:
 //!      open `/dev/tty`.
 //!    - If none succeeds:
-//!      return a clear `io::Error` rather than falling back to a silent
-//!      blocking read on `stdin` or toggling `O_NONBLOCK` on fd 0.
+//!      return an explicit `io::Error` rather than falling back to a blocking
+//!      read on `stdin` or mutating `O_NONBLOCK` on fd 0.
+//!
+//!    **Known compatibility limitation (B2):** On Linux, `open()` on
+//!    `/proc/self/fd/0` or `/dev/pts/<minor>` re-checks DAC permissions on the
+//!    underlying PTY inode. When `stdin` is a TTY that is *not* the process's
+//!    controlling terminal (so `/dev/tty` cannot be used) and the current
+//!    effective UID lacks read permission on that PTY inode (for example,
+//!    certain `su` or inherited-descriptor setups without a controlling
+//!    terminal), Jab returns an explicit `io::Error` (`PermissionDenied` or
+//!    `NotFound`) instead of falling back to blocking `stdin`. Guaranteed
+//!    bounded non-blocking input is a fundamental Jab requirement and Linux
+//!    provides no safe way to obtain an independent non-blocking file
+//!    description from an already-open TTY fd without `open()`.
 //!
 //! 3. **Descriptor identity verification:**
-//!    When reopening by path (`/proc/self/fd/0` or `/dev/pts/<minor>`), call
-//!    `fstat` on the newly opened descriptor and verify that it is a character
-//!    device (`S_IFCHR`) with the same `(st_dev, st_rdev)` (and `st_ino` where
-//!    applicable) as `stdin`. Reject and close immediately if verification
-//!    fails, closing TOCTOU races and preventing attachment to the wrong PTY.
+//!    When reopening by path (`/proc/self/fd/0` or `/dev/pts/<minor>`), `fstat`
+//!    verifies that the newly opened descriptor is a character device
+//!    (`S_IFCHR`) with the same `(st_dev, st_rdev, st_ino)` as `stdin`,
+//!    closing TOCTOU races and preventing attachment to the wrong PTY.
 //!
-//! 4. **Ownership and lifecycle management:**
-//!    - Hold the descriptor as `Option<OwnedFd>` owned by the Linux backend.
-//!    - Open in `enter()`, and drop/close it in `leave()` and on every error
-//!      path so the terminal observes the application disconnecting.
-//!    - Because the panic hook in `src/terminal.rs` invokes `leave()` on a
-//!      fresh backend instance (which does not own the live reader's `OwnedFd`),
-//!      a subsequent `enter()` must drop/replace any prior `OwnedFd`.
-//!    - Call `parser.reset()` when a new session starts, but not when resuming
-//!      after a caught panic (requirement 5 below).
+//! 4. **Ownership, boxing, and lifecycle management:**
+//!    - [`crate::CrosstermBackend`] holds `Option<Box<LinuxReader>>` so the
+//!      backend stays small on the stack (including inside the panic hook).
+//!    - Opened in `enter()`, drained and dropped in `leave()` and on error
+//!      paths.
+//!    - A single atomic owner claim (`STDOUT_DISCARD_OWNER`) ensures concurrent
+//!      `CrosstermBackend::stdout()` instances cannot clobber the live stdout
+//!      session's panic state.
+//!    - On clean `leave()` (not closed, not discarding), bounded unread bytes
+//!      and queued events are saved for a successive in-process stdout session
+//!      attached to the same `(st_dev, st_rdev, st_ino)` device, invalidated
+//!      automatically if a panic occurs in between.
 //!
-//! 5. **Telling hang-up from "nothing to read":**
-//!    With `O_NONBLOCK`, an idle terminal returns `EAGAIN` when `VMIN >= 1`, but
-//!    `read() == 0` when `VMIN == 0` and `VTIME == 0`. In canonical mode, `0` can
-//!    also mean a typed `Ctrl+D`. Raw mode sets `VMIN = 1`, but another process
-//!    sharing the terminal can change that, so `0` alone is not proof of
-//!    hang-up:
+//! 5. **Hang-up detection and post-panic closure normalisation:**
+//!    - `read() == 0` is disambiguated with a zero-timeout `poll()`: `POLLHUP`
+//!      (or `POLLERR`/`POLLNVAL`) means closed; otherwise it is treated like
+//!      `EAGAIN`.
+//!    - `EIO`, `ENXIO`, and `EBADF` on read, reopen, or post-panic re-entry
+//!      mark the reader closed and normalise to `io::ErrorKind::UnexpectedEof`.
 //!
-//!    - `read() == 0`: call `poll()` on the descriptor with a zero timeout. If it
-//!      reports `POLLHUP`, the terminal is closed. Otherwise there was nothing to
-//!      read: treat it exactly like `EAGAIN`.
-//!    - `EIO` or `ENXIO`, on read or reopen: the terminal is closed.
-//!    - `EINTR`: retry within the same read budget.
-//!    - Once closed, return a clear `io::Error`; never retry in a spin loop.
+//! 6. **Bounded processing, expiry, and warnings:**
+//!    - Fixed per-turn byte and iteration budgets prevent input floods from
+//!      starving rendering or timers.
+//!    - `flush_expired` runs only when the terminal was drained to empty, all
+//!      bytes were fed, and the parser is not backpressured.
+//!    - Recoverable stall warnings ([`parser::InputError`]) stay internal and
+//!      are cleared whenever a payload ends, including when a new payload
+//!      begins in the same `feed()` call (tracked via `discard_generation`).
 //!
-//! 6. **Single-reader discipline, bounded processing and expiry:**
-//!    - Only Jab reads from the terminal on Linux; never call
-//!      `crossterm::event` or `cursor::position()` on Linux because the kernel
-//!      TTY input queue is shared across descriptors.
-//!    - Give each turn a fixed byte and iteration budget, so continuous input
-//!      cannot starve rendering or timers.
-//!    - Call `parser.flush_expired(now)` only in a turn where the terminal has
-//!      been read until it was empty (`EAGAIN`, or the equivalent `0` above), all
-//!      of those bytes have been fed, and the parser is not backpressured.
-//!    - If the budget runs out first, do not expire anything in that turn: bytes
-//!      may still be waiting in the kernel, and the next turn reads them first.
-//!      Otherwise a slow application would split a sequence that had already
-//!      arrived.
+//! 7. **Shutdown draining and panic recovery:**
+//!    - On normal `leave()`, if neither the parser nor `unread_buf` has an
+//!      incomplete payload, `leave()` neither drains nor flushes.
+//!    - If a payload is incomplete (in the parser or buffered in `unread_buf`
+//!      under backpressure), `leave()` stays in raw mode and drains 1 byte at
+//!      a time until the terminator arrives (stopping without flushing or
+//!      reading past it) or `SHUTDOWN_DRAIN_LIMIT` (200 ms) elapses (flushing
+//!      with `tcflush(TCIFLUSH)`).
+//!    - In the panic hook, `drain_stdout_input_on_panic()` reads the live
+//!      stdout session's lock-free `AtomicU8` discard state (`DiscardState`),
+//!      reopens the terminal without heap allocations or locks, and runs the
+//!      same bounded 1-byte drain in raw mode. If the terminator arrives within
+//!      the limit, it stops cleanly without flushing and records
+//!      `PANIC_DRAINED_CLEANLY` so a caught panic's `reopen_preserving_parser`
+//!      exits discarding cleanly (never permanently stuck). If the limit
+//!      elapses first, it flushes unread kernel input and records any partial
+//!      terminator progress so a resumed parser stays synchronised.
+//!    - `reopen_preserving_parser` also drains the previous `SIGWINCH` pipe
+//!      and preserves pending resize notifications across caught panics.
 //!
-//! # Outstanding Slice 2 requirements (none implemented)
+//!    **Remaining limitations:** bounded draining reduces but cannot eliminate
+//!    the risk of late payloads reaching the shell after `SHUTDOWN_DRAIN_LIMIT`
+//!    elapses, or if the process is killed with `SIGKILL` or exits without
+//!    running `leave()` or the panic hook.
 //!
-//! Slice 1 provides only the parser behaviour these rely on: a recognised
-//! payload is discarded until it ends, and [`parser::Parser::take_error`] reports
-//! one [`parser::InputError`] when it stalls. Everything below is still to be
-//! built.
+//! # Mandatory Slice 3 acceptance requirements
 //!
-//! 1. **Uninterrupted malformed input:**
-//!    While bytes keep arriving inside an unterminated payload, the parser
-//!    reports neither events nor an error, however long that lasts.
-//!    - `poll_event` must still return by its timeout, so the application can
-//!      redraw and can quit by means other than the keyboard.
-//!    - The reader should track how long discarding has lasted. That may produce a
-//!      warning, but must never turn the payload back into typing. It needs a
-//!      small "is discarding" query, which the parser does not have yet.
-//!
-//! 2. **Leaving during an incomplete payload:**
-//!    If the application exits part-way through a paste, the shell can run the
-//!    rest as commands. This applies to every exit, not only one that follows an
-//!    [`parser::InputError`].
-//!    - On a normal exit, with no payload incomplete, `leave()` must neither
-//!      drain nor flush: input typed ahead belongs to whatever runs next.
-//!    - If a payload is incomplete, `leave()` stays in raw mode and keeps
-//!      discarding until the terminator or a fixed total time limit, whichever
-//!      comes first. The limit must hold even if bytes never stop arriving.
-//!    - If the terminator arrives, stop there and do not flush. Avoid reading
-//!      past it, because bytes that have been read cannot be given back.
-//!    - Only if the limit passes first, flush unread input
-//!      (`tcflush(TCIFLUSH)`) before restoring the terminal. This can also drop
-//!      genuine typing, which cannot be told apart from payload at that point.
-//!    - Flushing alone is not enough: it removes only what has already arrived.
-//!
-//!    **Remaining limitation:** this reduces the risk and cannot remove it. A
-//!    payload that arrives after the limit still reaches the shell, as does one
-//!    whose application is killed (`SIGKILL`), aborts, or exits without calling
-//!    `leave()`.
-//!
-//! 3. **Recoverable warnings are not fatal errors:**
-//!    An [`parser::InputError`] is a warning: the terminal still works and the
-//!    parser is still discarding safely. Many applications stop at any
-//!    `io::Error`, which would lead straight to the problem in requirement 2.
-//!    - Do not return it from `poll_event` or `read_event` as an `io::Error`.
-//!      Keep that for real failures, such as a closed terminal.
-//!    - Keep the public API as it is where possible. `Event` is not
-//!      `#[non_exhaustive]`, so a new variant would break applications that match
-//!      every event. Keep the warning internal by default; any public way to read
-//!      it must be additive and needs separate approval.
-//!
-//! 4. **No stale warnings:**
-//!    The parser keeps an unread error even if the payload then ends. The reader
-//!    must take it in the turn that `flush_expired` reports it, and drop it once
-//!    the payload has ended.
-//!
-//! 5. **Panics during an incomplete payload:**
-//!    - Resuming after a caught panic must keep the parser's discarding state.
-//!      Calling `parser.reset()` there would turn the rest into key presses.
-//!    - Cleaning up in the panic hook is a separate, unsolved problem. The hook
-//!      calls `leave()` on a fresh backend, so it cannot see whether the live
-//!      parser is mid-payload, and it restores the terminal before unwinding
-//!      reaches the live backend. With `panic = "abort"`, nothing runs after the
-//!      hook. Slice 2 must choose an approach, for example process-wide state the
-//!      hook can read without blocking, or document that panics are not covered.
+//! - **Large-paste caught-panic recovery:** If a caught panic occurs during a
+//!   large or slow paste (or other discarded payload) whose remainder does not
+//!   finish within `SHUTDOWN_DRAIN_LIMIT`, the panic hook falls back to
+//!   `tcflush(TCIFLUSH)` while leaving the session in a discarding state. If
+//!   the payload terminator was already buffered in the kernel queue and
+//!   flushed away by `TCIFLUSH`, the resumed parser remains in discarding mode
+//!   with no terminator left to close it. Resolving this recovery defect is a
+//!   mandatory Slice 3 acceptance requirement. It must **not** be solved by
+//!   allowing discarded payloads to become keyboard commands after a timeout.
 
+#[cfg(target_os = "linux")]
+pub(crate) mod linux;
 pub(crate) mod parser;

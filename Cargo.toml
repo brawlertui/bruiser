@@ -20,6 +20,13 @@ crossterm = "0.29"
 unicode-segmentation = "1.14"
 unicode-width = "0.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["event", "fs", "pipe", "process", "stdio", "termios"] }
+signal-hook = "0.3"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["pty"] }
+
 [[example]]
 name = "hello"
 path = "examples/hello.rs"

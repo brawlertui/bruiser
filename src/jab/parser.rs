@@ -82,7 +82,8 @@
 //! arrived for [`DISCARD_STALL_TIMEOUT`], Jab reports one [`InputError`] and
 //! *keeps discarding*, so a late remainder still cannot act as commands. While
 //! bytes keep arriving there is no error, because a stream that never ends looks
-//! the same as a long paste. Only [`Parser::reset`] abandons the payload.
+//! the same as a long paste. Only resetting or replacing the [`Parser`]
+//! abandons the payload.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -124,13 +125,157 @@ pub(crate) enum InputError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StringKind {
+pub(crate) enum StringKind {
     /// OSC (`ESC ]`): terminated by `BEL` (`0x07`) or `ST` (`ESC \`).
     Osc,
     /// DCS (`ESC P`): terminated by `ST` (`ESC \`).
     Dcs,
     /// APC (`ESC _`): terminated by `ST` (`ESC \`).
     Apc,
+}
+
+/// Compact, lock-free snapshot of [`Parser`]'s active discarding state.
+///
+/// Encodes into a single `u8` (`0..=13`) so the panic hook can inspect and
+/// advance payload draining without heap allocations, locks, or `unsafe`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiscardState {
+    None,
+    DiscardCsi,
+    DiscardString { kind: StringKind, esc_seen: bool },
+    BracketedPaste { end_matched: u8 },
+}
+
+impl DiscardState {
+    pub(crate) const fn is_discarding(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub(crate) const fn to_u8(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::DiscardCsi => 1,
+            Self::DiscardString {
+                kind: StringKind::Osc,
+                esc_seen: false,
+            } => 2,
+            Self::DiscardString {
+                kind: StringKind::Osc,
+                esc_seen: true,
+            } => 3,
+            Self::DiscardString {
+                kind: StringKind::Dcs,
+                esc_seen: false,
+            } => 4,
+            Self::DiscardString {
+                kind: StringKind::Dcs,
+                esc_seen: true,
+            } => 5,
+            Self::DiscardString {
+                kind: StringKind::Apc,
+                esc_seen: false,
+            } => 6,
+            Self::DiscardString {
+                kind: StringKind::Apc,
+                esc_seen: true,
+            } => 7,
+            Self::BracketedPaste { end_matched } if end_matched < 6 => 8 + end_matched,
+            Self::BracketedPaste { .. } => 8,
+        }
+    }
+
+    pub(crate) const fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::DiscardCsi,
+            2 => Self::DiscardString {
+                kind: StringKind::Osc,
+                esc_seen: false,
+            },
+            3 => Self::DiscardString {
+                kind: StringKind::Osc,
+                esc_seen: true,
+            },
+            4 => Self::DiscardString {
+                kind: StringKind::Dcs,
+                esc_seen: false,
+            },
+            5 => Self::DiscardString {
+                kind: StringKind::Dcs,
+                esc_seen: true,
+            },
+            6 => Self::DiscardString {
+                kind: StringKind::Apc,
+                esc_seen: false,
+            },
+            7 => Self::DiscardString {
+                kind: StringKind::Apc,
+                esc_seen: true,
+            },
+            8..=13 => Self::BracketedPaste {
+                end_matched: raw - 8,
+            },
+            _ => Self::None,
+        }
+    }
+
+    /// Advance a discarding state by one byte, mirroring [`Parser`]'s exact
+    /// termination rules without allocating or mutating any parser state.
+    pub(crate) fn step_byte(self, byte: u8) -> Self {
+        match self {
+            Self::None => Self::None,
+            Self::DiscardCsi => {
+                if (0x20..=0x3F).contains(&byte) {
+                    Self::DiscardCsi
+                } else {
+                    Self::None
+                }
+            }
+            Self::DiscardString { kind, esc_seen } => {
+                if byte == 0x18 || byte == 0x1A {
+                    return Self::None;
+                }
+                if esc_seen {
+                    if byte == 0x1B {
+                        Self::DiscardString {
+                            kind,
+                            esc_seen: true,
+                        }
+                    } else {
+                        // Either `\` (ST) or a fresh escape sequence ends the string.
+                        Self::None
+                    }
+                } else if kind == StringKind::Osc && byte == 0x07 {
+                    Self::None
+                } else if byte == 0x1B {
+                    Self::DiscardString {
+                        kind,
+                        esc_seen: true,
+                    }
+                } else {
+                    Self::DiscardString {
+                        kind,
+                        esc_seen: false,
+                    }
+                }
+            }
+            Self::BracketedPaste { end_matched } => {
+                let mut matched = usize::from(end_matched);
+                if matched < BRACKETED_PASTE_END.len() && byte == BRACKETED_PASTE_END[matched] {
+                    matched += 1;
+                    if matched == BRACKETED_PASTE_END.len() {
+                        return Self::None;
+                    }
+                } else if byte == BRACKETED_PASTE_END[0] {
+                    matched = 1;
+                } else {
+                    matched = 0;
+                }
+                Self::BracketedPaste {
+                    end_matched: matched as u8,
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -208,6 +353,11 @@ pub(crate) struct Parser {
     held_buttons: u8,
     /// Set by [`Parser::flush_expired`] when discarded input stalls.
     error: Option<InputError>,
+    /// Monotonically incremented whenever the parser enters a new discarding
+    /// payload (`BracketedPaste`, `DiscardString`, or `DiscardCsi`), so callers
+    /// can tell when a new payload replaced an earlier stalled one within a
+    /// single [`Parser::feed`] call.
+    discard_generation: u64,
 }
 
 impl Default for Parser {
@@ -224,6 +374,7 @@ impl Parser {
             backpressured: false,
             held_buttons: 0,
             error: None,
+            discard_generation: 0,
         }
     }
 
@@ -351,6 +502,7 @@ impl Parser {
         !self.events.is_empty()
     }
 
+    #[cfg(test)]
     pub(crate) fn queued_events(&self) -> usize {
         self.events.len()
     }
@@ -359,7 +511,321 @@ impl Parser {
         self.events.len() + self.max_events_for_next_byte() <= MAX_EVENTS
     }
 
+    /// True while the parser is actively discarding a recognised bracketed
+    /// paste, OSC/DCS/APC string, or oversized CSI sequence.
+    pub(crate) fn is_discarding(&self) -> bool {
+        self.discard_state().is_discarding()
+    }
+
+    /// Snapshot of the active discarding state for lock-free panic coordination.
+    pub(crate) fn discard_state(&self) -> DiscardState {
+        match self.state {
+            State::DiscardCsi { .. } => DiscardState::DiscardCsi,
+            State::DiscardString { kind, esc_seen, .. } => {
+                DiscardState::DiscardString { kind, esc_seen }
+            }
+            State::BracketedPaste { end_matched, .. } => DiscardState::BracketedPaste {
+                end_matched: end_matched.min(5) as u8,
+            },
+            _ => DiscardState::None,
+        }
+    }
+
+    /// Generation counter incremented whenever a new discarded payload begins.
+    pub(crate) fn discard_generation(&self) -> u64 {
+        self.discard_generation
+    }
+
+    /// Synchronise this parser's discarding state with progress made by the
+    /// panic hook while the process was unwinding a caught panic.
+    pub(crate) fn sync_discard_state_from_panic(&mut self, state: DiscardState, now: Instant) {
+        match state {
+            DiscardState::None => {
+                if self.is_discarding() {
+                    self.state = State::Ground;
+                    self.error = None;
+                }
+            }
+            DiscardState::DiscardCsi => {
+                if matches!(self.state, State::DiscardCsi { .. }) {
+                    self.state = State::DiscardCsi {
+                        stall_deadline: Some(now + DISCARD_STALL_TIMEOUT),
+                    };
+                }
+            }
+            DiscardState::DiscardString { kind, esc_seen } => {
+                if matches!(self.state, State::DiscardString { .. }) {
+                    self.state = State::DiscardString {
+                        kind,
+                        esc_seen,
+                        stall_deadline: Some(now + DISCARD_STALL_TIMEOUT),
+                    };
+                }
+            }
+            DiscardState::BracketedPaste { end_matched } => {
+                if matches!(self.state, State::BracketedPaste { .. }) {
+                    self.state = State::BracketedPaste {
+                        end_matched: usize::from(end_matched.min(5)),
+                        stall_deadline: Some(now + DISCARD_STALL_TIMEOUT),
+                    };
+                }
+            }
+        }
+    }
+
+    /// Clear an incomplete non-discarding escape introducer (`Esc`, `Csi`,
+    /// `MaybeString`) when the panic hook already drained a payload whose
+    /// introducer spanned the parser and unread buffer.
+    pub(crate) fn clear_incomplete_introducer(&mut self) {
+        if matches!(
+            self.state,
+            State::Esc { .. } | State::Csi { .. } | State::MaybeString { .. }
+        ) {
+            self.state = State::Ground;
+        }
+    }
+
+    /// Drain all queued events out of the parser (for in-process session carryover).
+    pub(crate) fn take_queued_events(&mut self) -> VecDeque<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Restore previously carried-over events into a fresh parser.
+    pub(crate) fn restore_queued_events(&mut self, events: VecDeque<Event>) {
+        self.events = events;
+    }
+
+    /// Non-destructively simulate how `unread` bytes advance the parser's
+    /// discarding state.
+    ///
+    /// Returns `(final_discard_state, payload_start_offset)` where
+    /// `payload_start_offset` is `Some(idx)` when an unfinished payload started
+    /// at (or before, for `idx == 0`) byte `idx` of `unread`. Stack-only and
+    /// allocation-free.
+    pub(crate) fn probe_unread_discard_state(
+        &self,
+        unread: &[u8],
+    ) -> (DiscardState, Option<usize>) {
+        #[derive(Clone, Copy)]
+        enum Probe {
+            Ground,
+            Esc {
+                start: usize,
+            },
+            MaybeString {
+                kind: StringKind,
+                start: usize,
+            },
+            Ss3,
+            Csi {
+                buf: [u8; MAX_SEQUENCE_BYTES],
+                len: usize,
+                start: usize,
+            },
+            X10Mouse {
+                len: usize,
+            },
+            Utf8 {
+                len: usize,
+                expected: usize,
+            },
+            Discarding {
+                state: DiscardState,
+                start: Option<usize>,
+            },
+        }
+
+        let mut probe = match &self.state {
+            State::Ground => Probe::Ground,
+            State::Esc { .. } => Probe::Esc { start: 0 },
+            State::MaybeString { kind, .. } => Probe::MaybeString {
+                kind: *kind,
+                start: 0,
+            },
+            State::Ss3 { .. } => Probe::Ss3,
+            State::Csi { buf, .. } => {
+                let mut stack = [0u8; MAX_SEQUENCE_BYTES];
+                let len = buf.len().min(MAX_SEQUENCE_BYTES);
+                stack[..len].copy_from_slice(&buf[..len]);
+                Probe::Csi {
+                    buf: stack,
+                    len,
+                    start: 0,
+                }
+            }
+            State::X10Mouse { len, .. } => Probe::X10Mouse { len: *len },
+            State::Utf8 { len, expected, .. } => Probe::Utf8 {
+                len: *len,
+                expected: *expected,
+            },
+            State::DiscardCsi { .. }
+            | State::DiscardString { .. }
+            | State::BracketedPaste { .. } => Probe::Discarding {
+                state: self.discard_state(),
+                start: None,
+            },
+        };
+
+        let step_ground = |byte: u8, idx: usize| -> Probe {
+            if byte == 0x1B {
+                Probe::Esc { start: idx }
+            } else if decode_single_byte(byte).is_some() {
+                Probe::Ground
+            } else if let Some(expected) = utf8_expected_len(byte) {
+                Probe::Utf8 { len: 1, expected }
+            } else {
+                Probe::Ground
+            }
+        };
+
+        let step_esc = |byte: u8, start: usize, idx: usize| -> Probe {
+            match byte {
+                b'[' => Probe::Csi {
+                    buf: [0u8; MAX_SEQUENCE_BYTES],
+                    len: 0,
+                    start,
+                },
+                b'O' => Probe::Ss3,
+                b']' => Probe::MaybeString {
+                    kind: StringKind::Osc,
+                    start,
+                },
+                b'P' => Probe::MaybeString {
+                    kind: StringKind::Dcs,
+                    start,
+                },
+                b'_' => Probe::MaybeString {
+                    kind: StringKind::Apc,
+                    start,
+                },
+                0x1B => Probe::Esc { start: idx },
+                other => {
+                    if let Some(expected) = utf8_expected_len(other) {
+                        Probe::Utf8 { len: 1, expected }
+                    } else {
+                        Probe::Ground
+                    }
+                }
+            }
+        };
+
+        for (idx, &byte) in unread.iter().enumerate() {
+            probe = match probe {
+                Probe::Ground => step_ground(byte, idx),
+                Probe::Esc { start } => step_esc(byte, start, idx),
+                Probe::MaybeString { kind, start } => {
+                    if looks_like_string_reply_start(kind, byte) {
+                        Probe::Discarding {
+                            state: DiscardState::DiscardString {
+                                kind,
+                                esc_seen: false,
+                            },
+                            start: Some(start),
+                        }
+                    } else {
+                        step_ground(byte, idx)
+                    }
+                }
+                Probe::Ss3 => {
+                    if byte == 0x1B {
+                        Probe::Esc { start: idx }
+                    } else {
+                        Probe::Ground
+                    }
+                }
+                Probe::Csi {
+                    mut buf,
+                    len,
+                    start,
+                } => {
+                    if byte == 0x1B {
+                        Probe::Esc { start: idx }
+                    } else if byte == 0x18 || byte == 0x1A || byte < 0x20 {
+                        Probe::Ground
+                    } else if len == 0 && byte == b'M' {
+                        Probe::X10Mouse { len: 0 }
+                    } else if len == 0 && byte == b'[' {
+                        buf[0] = byte;
+                        Probe::Csi { buf, len: 1, start }
+                    } else if len == 1 && buf[0] == b'[' {
+                        Probe::Ground
+                    } else if (0x20..=0x3F).contains(&byte) {
+                        if len < MAX_SEQUENCE_BYTES {
+                            buf[len] = byte;
+                            Probe::Csi {
+                                buf,
+                                len: len + 1,
+                                start,
+                            }
+                        } else {
+                            Probe::Discarding {
+                                state: DiscardState::DiscardCsi,
+                                start: Some(start),
+                            }
+                        }
+                    } else if (0x40..=0x7E).contains(&byte) {
+                        if byte == b'~' && len == 3 && &buf[..3] == b"200" {
+                            Probe::Discarding {
+                                state: DiscardState::BracketedPaste { end_matched: 0 },
+                                start: Some(start),
+                            }
+                        } else {
+                            Probe::Ground
+                        }
+                    } else {
+                        Probe::Ground
+                    }
+                }
+                Probe::X10Mouse { len } => {
+                    if byte == 0x1B {
+                        Probe::Esc { start: idx }
+                    } else if byte == 0x18 || byte == 0x1A || byte < 0x20 || len + 1 >= 3 {
+                        Probe::Ground
+                    } else {
+                        Probe::X10Mouse { len: len + 1 }
+                    }
+                }
+                Probe::Utf8 { len, expected } => {
+                    if (byte & 0xC0) == 0x80 {
+                        if len + 1 >= expected {
+                            Probe::Ground
+                        } else {
+                            Probe::Utf8 {
+                                len: len + 1,
+                                expected,
+                            }
+                        }
+                    } else {
+                        step_ground(byte, idx)
+                    }
+                }
+                Probe::Discarding { state, start } => match state {
+                    DiscardState::DiscardCsi if byte == 0x1B => Probe::Esc { start: idx },
+                    DiscardState::DiscardString { esc_seen: true, .. }
+                        if byte != b'\\' && byte != 0x1B && byte != 0x18 && byte != 0x1A =>
+                    {
+                        step_esc(byte, idx.saturating_sub(1), idx)
+                    }
+                    other => {
+                        let next = other.step_byte(byte);
+                        if next.is_discarding() {
+                            Probe::Discarding { state: next, start }
+                        } else {
+                            Probe::Ground
+                        }
+                    }
+                },
+            };
+        }
+
+        match probe {
+            Probe::Discarding { state, start } => (state, start),
+            _ => (DiscardState::None, None),
+        }
+    }
+
     /// Current number of buffered bytes in the active incomplete sequence.
+    #[cfg(test)]
     pub(crate) fn pending_len(&self) -> usize {
         match &self.state {
             State::Ground
@@ -377,6 +843,8 @@ impl Parser {
     /// Clear any incomplete sequence, tracked mouse buttons, queued events and
     /// unread error. This abandons a paste or string that is being discarded, so
     /// any later part of it would be read as typing.
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn reset(&mut self) {
         self.state = State::Ground;
         self.events.clear();
@@ -506,6 +974,7 @@ impl Parser {
 
     fn step_maybe_string(&mut self, kind: StringKind, introducer: u8, byte: u8, now: Instant) {
         if looks_like_string_reply_start(kind, byte) {
+            self.discard_generation = self.discard_generation.wrapping_add(1);
             self.state = State::DiscardString {
                 kind,
                 esc_seen: false,
@@ -598,6 +1067,7 @@ impl Parser {
             } else {
                 // Sequence exceeds the bounded buffer: drain until final byte
                 // in O(1) memory so no payload leaks as key presses.
+                self.discard_generation = self.discard_generation.wrapping_add(1);
                 self.state = State::DiscardCsi {
                     stall_deadline: Some(now + DISCARD_STALL_TIMEOUT),
                 };
@@ -608,6 +1078,7 @@ impl Parser {
         // CSI final byte (0x40..=0x7E).
         if (0x40..=0x7E).contains(&byte) {
             if byte == b'~' && buf.as_slice() == b"200" {
+                self.discard_generation = self.discard_generation.wrapping_add(1);
                 self.state = State::BracketedPaste {
                     end_matched: 0,
                     stall_deadline: Some(now + DISCARD_STALL_TIMEOUT),

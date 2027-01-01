@@ -218,11 +218,13 @@ impl<B: Backend> Terminal<B> {
     /// Wait up to `timeout` for an event. After `true`,
     /// [`Terminal::read_event`] returns at once.
     pub fn poll_event(&mut self, timeout: Duration) -> io::Result<bool> {
+        self.resume_after_panic()?;
         self.backend.poll_event(timeout)
     }
 
     /// Wait for the next event.
     pub fn read_event(&mut self) -> io::Result<Event> {
+        self.resume_after_panic()?;
         let event = self.backend.read_event()?;
         if matches!(event, Event::Resize { .. }) {
             // The window may be back at its old size already, but the terminal
@@ -318,7 +320,7 @@ fn install_panic_hook() {
         if STDOUT_SESSION.load(Ordering::SeqCst)
             && session_owned_by_current_thread()
             && !LEFT_BY_PANIC.load(Ordering::SeqCst)
-            && CrosstermBackend::stdout().leave().is_ok()
+            && CrosstermBackend::stdout().leave_for_panic().is_ok()
         {
             LEFT_BY_PANIC.store(true, Ordering::SeqCst);
         }
