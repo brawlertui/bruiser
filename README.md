@@ -22,7 +22,7 @@ Bruiser implements its own TUI foundations from first principles. It owns its AP
 - Cursor placement
 - A small widget trait
 
-Higher-level widgets, components and themes live in [Brawl](https://github.com/brawlertui/brawl), a separate library built on Bruiser. Its first widgets work, and it has not been released.
+Higher-level widgets, components and themes live in [Brawl](https://github.com/brawlertui/brawl), a separate library built on Bruiser. It is on crates.io as [`brawlertui-brawl`](https://crates.io/crates/brawlertui-brawl).
 
 ## Use it
 
