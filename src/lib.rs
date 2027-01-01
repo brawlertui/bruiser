@@ -38,6 +38,9 @@ mod buffer;
 mod cell;
 mod crossterm;
 mod event;
+// Slice 1: Jab's incremental input parser; Linux reader wiring follows in Slice 2.
+#[allow(dead_code)]
+mod jab;
 mod layout;
 mod style;
 mod terminal;
