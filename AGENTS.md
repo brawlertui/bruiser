@@ -18,7 +18,7 @@ Bruiser is the independent immediate-mode terminal UI library for BrawlerTUI, wr
 - Implemented now: Phase 1 core, Phase 2 (differential redraw, mouse input, cursor placement, live resize), two examples, and automated tests.
 - The crates.io package is `brawlertui-bruiser`. Keep the library name `bruiser`, so code says `use bruiser::...`.
 - Still open: checks in terminals other than foot and Ruckus.
-- Do not describe Bruiser as a finished framework, or as published on crates.io.
+- 0.1.0 is published on crates.io. Do not describe Bruiser as a finished framework.
 
 ## Rules
 

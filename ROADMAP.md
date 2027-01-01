@@ -79,7 +79,7 @@ Checked by eye in a container, in VTE 0.80.1 and Konsole 25.04.2: before, `song`
 
 ## Release 0.1.0
 
-The first release, as `brawlertui-bruiser`. Prepared, not published.
+The first release, [published on crates.io](https://crates.io/crates/brawlertui-bruiser/0.1.0) as `brawlertui-bruiser` on 1 January 2027.
 
 - [x] Package name, metadata and a short list of packaged files: source, examples, README and licence
 - [x] Library name still `bruiser`
@@ -89,7 +89,11 @@ The first release, as `brawlertui-bruiser`. Prepared, not published.
 - [x] The tests also pass with `unicode-width` 0.2.0, the oldest version allowed
 - [x] Brawl `a126362` passes its 34 tests on Rust 1.85.0 with this package and no change to its source
 - [x] `cargo publish --dry-run`
-- [ ] Finn's approval to publish, then `cargo publish` and a release tag
+- [x] Finn's approval, then `cargo publish` from commit `adb280a3f41db766c1b05fa50dd82704170ca973`
+- [x] Annotated tag `v0.1.0` on that commit
+- [x] The published package matches the commit. Its SHA-256 checksum is `269cf2a79ecf97b4c179cc947a3a7f5a40b05907a519ae279d8826ef666480ea`
+- [x] A new project builds with the published package on Rust 1.85.0 and 1.101.0
+- [x] The [API documentation](https://docs.rs/brawlertui-bruiser/0.1.0/bruiser/) is on docs.rs
 
 Compiles for Windows (`x86_64-pc-windows-msvc`) and macOS on Apple silicon (`aarch64-apple-darwin`). It has not been run on either, so nothing is claimed about how it behaves there.
 
