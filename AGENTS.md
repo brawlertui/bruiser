@@ -1,7 +1,6 @@
 # AGENTS.md
 
-GitHub is the engineering source of truth for this repository.
-[`ROADMAP.md`](ROADMAP.md) is the authoritative development plan.
+**Active development has moved to [brawlertui/brawlertui](https://github.com/brawlertui/brawlertui).** Work on Bruiser there, following its [roadmap](https://github.com/brawlertui/brawlertui/blob/main/ROADMAP.md) and [instructions](https://github.com/brawlertui/brawlertui/blob/main/bruiser/AGENTS.md). This repository stays public for its history, tags and old links. Do not start new work here. What follows describes the code kept here.
 
 ## This product
 
@@ -18,7 +17,7 @@ Bruiser is the independent immediate-mode terminal UI library for BrawlerTUI, wr
 - Implemented now: Phase 1 core, Phase 2 (differential redraw, mouse input, cursor placement, live resize), two examples, and automated tests.
 - The crates.io package is `brawlertui-bruiser`. Keep the library name `bruiser`, so code says `use bruiser::...`.
 - Still open: checks in terminals other than foot and Ruckus.
-- 0.1.0 is published on crates.io. Do not describe Bruiser as a finished framework.
+- Releases are on [crates.io](https://crates.io/crates/brawlertui-bruiser). Versions after 0.1.1 come from the new repository. Do not describe Bruiser as a finished framework.
 
 ## Rules
 

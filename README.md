@@ -24,7 +24,7 @@ Bruiser implements its own TUI foundations from first principles. It owns its AP
 - Cursor placement
 - A small widget trait
 
-Higher-level widgets, components and themes live in [Brawl](https://github.com/brawlertui/brawl), a separate library built on Bruiser. It is on crates.io as [`brawlertui-brawl`](https://crates.io/crates/brawlertui-brawl).
+Higher-level widgets, components and themes live in [Brawl](https://github.com/brawlertui/brawlertui/tree/main/brawl), a separate library built on Bruiser. It is on crates.io as [`brawlertui-brawl`](https://crates.io/crates/brawlertui-brawl).
 
 ## Use it
 
@@ -68,7 +68,7 @@ A small canvas: drag to paint, right-drag to erase, type to write, and resize th
 
 MoonPie and Ruckus are independent companion projects.
 
-Each library is meant to be useful on its own. No desktop or distribution is required. Brawl is the only other project that uses Bruiser so far.
+Each library is meant to be useful on its own. No desktop or distribution is required. Brawl and the optional `brawlertui` crate are built on Bruiser.
 
 ## Licence
 

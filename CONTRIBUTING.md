@@ -2,16 +2,9 @@
 
 Thank you for helping with Bruiser.
 
+**Active development has moved to [brawlertui/brawlertui](https://github.com/brawlertui/brawlertui).** Please open pull requests there, and follow its [Bruiser contributing guide](https://github.com/brawlertui/brawlertui/blob/main/bruiser/CONTRIBUTING.md). This repository stays public for its history, tags and old links.
+
 Bruiser is an independent terminal UI library. It is useful on its own. Combining it with other BrawlerTUI projects is optional.
-
-## How to contribute
-
-1. Read [`README.md`](README.md), [`ROADMAP.md`](ROADMAP.md) and [`AGENTS.md`](AGENTS.md).
-2. Keep the change small and focused.
-3. Check it locally.
-4. Open a pull request that says what changed and how it was checked.
-
-GitHub is the engineering source of truth. [`ROADMAP.md`](ROADMAP.md) is the development plan for this repository.
 
 ## What we ask
 
