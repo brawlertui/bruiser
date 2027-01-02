@@ -1,5 +1,7 @@
 # Roadmap
 
+> **Active roadmap moved:** Bruiser development and planning now live in the [BrawlerTUI workspace roadmap](https://github.com/brawlertui/brawlertui/blob/main/ROADMAP.md). This file is kept as the pre-switch record through release 0.1.1.
+
 The one plan for Bruiser. A box is ticked when the thing works, or the decision is made.
 
 ## Decided

@@ -1,5 +1,7 @@
 # Bruiser
 
+> **Active development has moved to [brawlertui/brawlertui](https://github.com/brawlertui/brawlertui).** Bruiser remains an independent crate ([`brawlertui-bruiser`](https://crates.io/crates/brawlertui-bruiser) on crates.io); this repository, its tags (`v0.1.0`, `v0.1.1`) and published releases remain accessible.
+
 Independent immediate-mode terminal UI library for Rust.
 
 Bruiser draws a grid of cells, handles terminal setup and restore, and leaves input with the application. It is useful on its own. Combining it with other BrawlerTUI projects is optional.
